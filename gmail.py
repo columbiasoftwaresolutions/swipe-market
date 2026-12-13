@@ -25,11 +25,13 @@ def get_gmail_service():
   creds.refresh(Request())
   return build("gmail", "v1", credentials=creds)
 
-def create_message(sender, to, subject, html_content):
+def create_message(sender, to, subject, html_content, reply_to=None):
   msg = MIMEText(html_content, "html")
   msg["from"] = sender
   msg["to"]   = to
   msg["subject"] = subject
+  if reply_to:
+    msg["Reply-To"] = reply_to
   raw = base64.urlsafe_b64encode(msg.as_bytes()).decode()
   return {"raw": raw}
 

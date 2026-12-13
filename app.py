@@ -1,50 +1,56 @@
-from flask import Flask, render_template, request, redirect, url_for, session, jsonify
-from datetime import datetime, time 
-import time as time_module
-import random
+import math
+import re
 import os
-os.environ['OAUTHLIB_INSECURE_TRANSPORT'] = '1'
-import requests
-import json
-import boto3
-import string
-import pytz
-from  flask_sqlalchemy import SQLAlchemy
-from flask import g, render_template, flash
-from flask import session, flash, redirect, url_for
-#from flask_mail import Mail, Message
-from flask_migrate import Migrate
-from google.oauth2 import id_token
-from googleapiclient.errors import HttpError
-from google.auth.transport.requests import Request
-from google.auth.exceptions import RefreshError
+from datetime import date, datetime, timedelta
 from functools import wraps
-import smtplib
-from smtplib import SMTPException
-from gmail import get_gmail_service, create_message, send_message_raw
+from html import escape
+
+import pytz
+from flask import Flask, abort, flash, jsonify, redirect, render_template, request, session, url_for
+from flask_migrate import Migrate
+from flask_sqlalchemy import SQLAlchemy
+from google.auth.transport.requests import Request
+from google.oauth2 import id_token
 from google_auth_oauthlib.flow import Flow
+from sqlalchemy.exc import SQLAlchemyError
+from sqlalchemy.orm import joinedload
 
-app = Flask(__name__) #sets up a flask application
-#csrf = CSRFProtect(app)
-app.secret_key = os.environ.get('SECRET_KEY','fallback-secret-key') 
-app.config['SQLALCHEMY_DATABASE_URI'] = os.environ.get('DATABASE_URL') # for PostgreSQL
-app.config['SQLALCHEMY_TRACK_MODIFICATIONS'] = False
-db = SQLAlchemy(app)
-"""app.config['MAIL_SERVER'] = os.environ.get('MAIL_SERVER')
-app.config['MAIL_PORT'] = int(os.environ.get('MAIL_PORT'))
-app.config['MAIL_USE_TLS'] = True
-app.config['MAIL_USERNAME'] = os.environ.get('MAIL_USERNAME')
-app.config['MAIL_DEFAULT_SENDER'] = 'trades@swipemarketcu.com'
-app.config['MAIL_PASSWORD'] = os.environ.get('MAIL_PASSWORD')"""
+from alerts import register_alerts
+from gmail import create_message, get_gmail_service, send_message_raw
+from listing_forms import (DINING_HALLS, PAYMENT_METHODS, listing_defaults, parse_listing,
+                           validate_window)
+from meetups import register_meetups
+
+app = Flask(__name__)
 app.config.update(
+    SECRET_KEY=os.environ["SECRET_KEY"],
+    SQLALCHEMY_DATABASE_URI=os.environ["DATABASE_URL"],
+    SQLALCHEMY_TRACK_MODIFICATIONS=False,
     SESSION_COOKIE_SECURE=True,
-    SESSION_COOKIE_HTTPONLY=True, 
-    SESSION_COOKIE_SAMESITE='Lax'
+    SESSION_COOKIE_HTTPONLY=True,
+    SESSION_COOKIE_SAMESITE='Lax',
+    MEETUPS_ENABLED=os.getenv("MEETUPS_ENABLED") == "1",
+    ALERTS_ENABLED=os.getenv("ALERTS_ENABLED") == "1",
 )
-#mail = Mail(app)
+app.jinja_env.globals.update(DINING_HALLS=DINING_HALLS, PAYMENT_METHODS=PAYMENT_METHODS,
+                             listing_defaults=listing_defaults)
+db = SQLAlchemy(app)
 migrate = Migrate(app, db)
-
 ny_tz = pytz.timezone('America/New_York')
+
+
+@app.after_request
+def keep_account_private(response):
+    if request.endpoint != "static":
+        response.headers["Cache-Control"] = "private, no-store"
+    return response
+
+
+@app.before_request
+def check_origin():
+    if request.method == "POST" and request.headers.get("Sec-Fetch-Site") == "cross-site":
+        abort(403)
+
 
 #VALIDATION FUNCTIONS
 
@@ -54,10 +60,12 @@ def healthz():
     
 def validate_email_domain(email):
     """Validate that the email is from columbia.edu or barnard.edu domain."""
-    if not email:
+    if not isinstance(email, str) or email.count("@") != 1 or any(c.isspace() for c in email):
         return False
-    email = email.lower()
-    return email.endswith('columbia.edu') or email.endswith('barnard.edu')
+    name, domain = email.lower().split("@")
+    return bool(name) and any(domain == school or domain.endswith("." + school)
+                              for school in ("columbia.edu", "barnard.edu"))
+
 
 def is_uni_banned(uni):
     """Check if a UNI is banned."""
@@ -74,7 +82,7 @@ def extract_uni(email):
         return None
     
     # Columbia/Barnard emails are in format uni@columbia.edu or uni@barnard.edu
-    if 'columbia.edu' in email or 'barnard.edu' in email:
+    if validate_email_domain(email):
         return email.split('@')[0].lower()
     
     return None
@@ -83,7 +91,8 @@ def extract_uni(email):
 def is_authenticated_session():
     user_email = session.get('user_email')
     return bool(session.get('user_id') and user_email and
-                session.get('verified_email') == user_email)
+                session.get('verified_email') == user_email and
+                validate_email_domain(user_email) and not is_uni_banned(extract_uni(user_email)))
 
 
 def login_required(f):
@@ -150,7 +159,7 @@ class ContactRecord(db.Model):
     listing_id = db.Column(db.Integer, nullable=False)
     listing_type = db.Column(db.String(10), nullable=False)  # "seller" or "buyer"
     user_email = db.Column(db.String(100), nullable=False)
-    contact_time = db.Column(db.DateTime, default=datetime.now(ny_tz))
+    contact_time = db.Column(db.DateTime, default=lambda: datetime.now(ny_tz))
 
     def __repr__(self):
         return f'<ContactRecord {self.id} - {self.user_email} contacted {self.listing_type} {self.listing_id}>'
@@ -173,90 +182,71 @@ class BlockedUser(db.Model):
 
 
 
-#SOME OTHER SHIT
+LISTINGS = {"seller": SellerListing, "buyer": BuyerListing}
 
 
-# function to format time from 24-hour to 12-hour format with AM/PM
-def format_time_to_12hour(time_str):
-    # Return early if the time_str is empty or invalid
-    if not time_str or ':' not in time_str:
-        return time_str
-    
+def notify(email, subject, text):
+    """Send to a single account. Notification text never becomes HTML markup."""
+    lines = text.splitlines()
+    link = "https://swipemarketcu.com/"
+    for line in lines:
+        if re.fullmatch(r"https://swipemarketcu[.]com/[?]type=(buyer|seller)#listing-\1-[0-9]+", line):
+            link = line
+            break
+    body = "<p>" + "<br>".join(escape(line) for line in lines if line != link) + "</p>"
+    body += f'<p><a href="{escape(link)}">Open Swipe Market</a></p>'
+    message = create_message("trades@swipemarketcu.com", email, subject, body)
+    send_message_raw(get_gmail_service(), message)
+
+
+Meetup = register_meetups(app, db, User, SellerListing, BuyerListing, BlockedUser,
+                          is_authenticated_session, is_uni_banned, notify=notify)
+ListingAlert = register_alerts(app, db, User, SellerListing, BuyerListing, BlockedUser,
+                               is_authenticated_session, is_uni_banned, Meetup, notify=notify)
+
+
+def available(listing, now):
+    if not listing or not listing.is_active or not listing.user:
+        return False
     try:
-        # Parse the time string
-        hours, minutes = map(int, time_str.split(':'))
-        
-        # Determine period and convert hour to 12-hour format
-        period = 'pm' if hours >= 12 else 'am'
-        hour12 = hours % 12
-        if hour12 == 0:
-            hour12 = 12  # 0 hours in 24-hour time is 12 AM
-            
-        # Format the result
-        return f"{hour12}:{minutes:02d} {period}"
-    except (ValueError, TypeError):
-        # Return the original string if parsing fails
-        return time_str
+        validate_window(listing.date, listing.start_time, listing.end_time, now)
+        return math.isfinite(listing.price) and listing.price >= 0
+    except (ValueError, TypeError, OverflowError):
+        # A malformed legacy row must not break the feed or be rewritten on view.
+        return False
 
-# Function to format date without year (YYYY-MM-DD -> Month Day)
-def format_date_without_year(date_str):
-    # Return early if the date_str is empty or invalid
-    if not date_str or '-' not in date_str:
-        return date_str
-    
-    try:
-        # Parse the date string
-        from datetime import datetime
-        date_obj = datetime.strptime(date_str, "%Y-%m-%d")
-        
-        # Format to "Month Day" (e.g., "January 15")
-        return date_obj.strftime("%b %d")
-    except (ValueError, TypeError):
-        # Return the original string if parsing fails
-        return date_str
 
-# Update expired listings: sets is_active to False for listings whose end time has passed
-def update_expired_listings():
-    now = datetime.now(ny_tz)
-    
-    # Update SellerListings
-    active_sellers = SellerListing.query.filter_by(is_active=True).all()
-    for listing in active_sellers:
-        try:
-            expiration_str = f"{listing.date} {listing.end_time}"
-            expiration = datetime.strptime(expiration_str, "%Y-%m-%d %H:%M")
-            expiration = ny_tz.localize(expiration)
-            
-            if now > expiration:
-                listing.is_active = False
-            else:
-                pass
-        except Exception as e:
-            print(f"Error updating SellerListing {listing.id}: {e}")
-            # Continue with next listing
-    
-    # Update BuyerListings
-    active_buyers = BuyerListing.query.filter_by(is_active=True).all()
-    for listing in active_buyers:
-        try:
-            expiration_str = f"{listing.date} {listing.end_time}"
-            expiration = datetime.strptime(expiration_str, "%Y-%m-%d %H:%M")
-            expiration = ny_tz.localize(expiration)
-            
-            if now > expiration:
-                listing.is_active = False
-        except Exception as e:
-            print(f"Error updating BuyerListing {listing.id}: {e}")
-            # Continue with next listing
+def blocked_unis(email):
+    if not email:
+        return set()
+    uni = extract_uni(email)
+    rows = BlockedUser.query.filter(db.or_(BlockedUser.blocker_uni == uni,
+                                          BlockedUser.blocked_uni == uni)).all()
+    return {b.blocked_uni if b.blocker_uni == uni else b.blocker_uni for b in rows}
 
-    #commit changes to database
-    db.session.commit()
+
+def listing_for_change(kind, key):
+    if kind not in LISTINGS or not 0 < key <= 2147483647:
+        abort(400)
+    query = LISTINGS[kind].query.filter_by(id=key)
+    if request.method == "POST":
+        query = query.with_for_update()
+    listing = query.first_or_404()
+    if listing.user.email.lower() != session["user_email"].lower():
+        abort(403)
+    if not available(listing, datetime.now(ny_tz)) or (
+            app.config["MEETUPS_ENABLED"] and Meetup.is_reserved(kind, key)):
+        abort(409, "This listing is no longer available.")
+    return listing
 
 
 # PAGE ROUTES
 @app.route('/api/auth/google', methods=['POST'])
 def google_auth():
-    token = request.json.get('id_token')
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict) or not isinstance(data.get('id_token'), str):
+        return jsonify(success=False, error="Sign in with Google."), 400
+    token = data["id_token"]
     try:
         # Verify the token's integrity & claims
         idinfo = id_token.verify_oauth2_token(
@@ -266,17 +256,20 @@ def google_auth():
         )
         # Ensure it's from a Columbia/Barnard account
         email = idinfo['email']
-        if not (email.endswith('columbia.edu') or email.endswith('barnard.edu')):
-            raise ValueError("Unauthorized domain")
-
+        if not validate_email_domain(email) or idinfo.get('email_verified') is False:
+            raise ValueError("Use a verified Columbia or Barnard email.")
+        if is_uni_banned(extract_uni(email)):
+            return jsonify(success=False, error="This account is unavailable."), 403
+        session.clear()
+        session['first_name'] = (idinfo.get('given_name') or '')[:100]
         session['user_id'] = idinfo['sub']
         session['user_email'] = email
         session['verified_email'] = email
         session.permanent = True
-        return jsonify(success=True)
-    except ValueError as e:
+        return auth_status()
+    except (ValueError, KeyError, TypeError):
         # Invalid token or wrong audience/domain
-        return jsonify(success=False, error=str(e)), 401
+        return jsonify(success=False, error='Sign in with a Columbia or Barnard account.'), 401
 
 @app.route('/api/auth/logout', methods=['POST'])
 def google_logout():
@@ -285,9 +278,13 @@ def google_logout():
 
 @app.route('/api/auth/status')
 def auth_status():
-    authenticated = is_authenticated_session()
-    return jsonify(authenticated=authenticated,
-                   email=session['user_email'] if authenticated else None)
+    if not is_authenticated_session():
+        return jsonify(success=True, authenticated=False)
+    email = session["user_email"]
+    user = User.query.filter_by(email=email).first()
+    return jsonify(success=True, authenticated=True, email=email, has_profile=user is not None,
+                   name=user.name if user else session.get("first_name", ""))
+
 
 CLIENT_CONFIG = {
   "web": {
@@ -331,153 +328,60 @@ def admin_oauth2callback():
         f"<pre>{new_rt}</pre>"
         "<p>Copy this into your GMAIL_REFRESH_TOKEN and restart your app.</p>"
     )
-#regular route for the Swipe Market page
+
+
 @app.route('/')
 def index():
-    update_expired_listings()
-    # Convert string date and time to datetime for sorting
-    def get_sort_key(listing):
-        try:
-            # Primary sort: date and start time
-            date_str = listing.date
-            time_str = listing.start_time
-            start_time = datetime.strptime(f"{date_str} {time_str}", "%Y-%m-%d %H:%M")
-            
-            # Secondary sort: end time
-            end_time = datetime.strptime(listing.end_time, "%H:%M").time()
-            
-            # Tertiary sort: price (lower prices first)
-            price = float(listing.price) if listing.price is not None else float('inf')
-            
-            return (start_time, end_time, price)
-        except:
-            return (datetime.max, time.max, float('inf'))  # Put invalid entries at the end
+    now = datetime.now(ny_tz)
+    email = session['user_email'] if is_authenticated_session() else None
+    blocked = blocked_unis(email)
+    meetups = app.config['MEETUPS_ENABLED']
 
-    # Get all active listings
-    seller_listings = SellerListing.query.filter_by(is_active=True).all()
-    buyer_listings = BuyerListing.query.filter_by(is_active=True).all()
+    def visible(model):
+        # Keep history intact. Browsing never writes formatted dates or expires rows.
+        rows = (model.query.options(joinedload(model.user))
+                .filter(model.is_active.is_(True), model.date >= now.date().isoformat())
+                .order_by(model.date, model.start_time, model.id).all())
+        return [row for row in rows if available(row, now)
+                and extract_uni(row.user.email) not in blocked
+                and not is_uni_banned(extract_uni(row.user.email))]
 
-    # Use only the email established by a verified sign-in.
-    current_user_email = session.get('user_email') if is_authenticated_session() else None
-    
-    
-    if current_user_email:
-        current_user_uni = extract_uni(current_user_email)
-        
-        if current_user_uni:
-            # Get lists of UNIs that the current user has blocked and that have blocked the current user
-            blocked_by_user = [block.blocked_uni for block in BlockedUser.query.filter_by(blocker_uni=current_user_uni).all()]
-            blocked_user = [block.blocker_uni for block in BlockedUser.query.filter_by(blocked_uni=current_user_uni).all()]
-            
-            # Combine both lists to get all UNIs that should be filtered out
-            all_blocked_unis = set(blocked_by_user + blocked_user)
-            # Filter seller listings
-            filtered_seller_listings = []
-            for listing in seller_listings:
-                seller_uni = extract_uni(listing.user.email)
-                if seller_uni not in all_blocked_unis:
-                    filtered_seller_listings.append(listing)
-            
-            # Filter buyer listings
-            filtered_buyer_listings = []
-            for listing in buyer_listings:
-                buyer_uni = extract_uni(listing.user.email)
-                if buyer_uni not in all_blocked_unis:
-                    filtered_buyer_listings.append(listing)
-            
-            seller_listings = filtered_seller_listings
-            buyer_listings = filtered_buyer_listings
-    
-    # Sort listings by multiple criteria
-    seller_listings = sorted(seller_listings, key=get_sort_key)
-    buyer_listings = sorted(buyer_listings, key=get_sort_key)
-    
-    # Format dates and times for display
-    for listing in seller_listings:
-        listing.date = format_date_without_year(listing.date)
-        listing.start_time = format_time_to_12hour(listing.start_time)
-        listing.end_time = format_time_to_12hour(listing.end_time)
-    
-    for listing in buyer_listings:
-        listing.date = format_date_without_year(listing.date)
-        listing.start_time = format_time_to_12hour(listing.start_time)
-        listing.end_time = format_time_to_12hour(listing.end_time)
-    
-    return render_template('index.html', seller_listings=seller_listings,
-                           buyer_listings=buyer_listings, current_user_email=current_user_email)
-
+    return render_template('index.html', seller_listings=visible(SellerListing),
+                           buyer_listings=visible(BuyerListing), current_user_email=email,
+                           meetups_enabled=meetups, alerts_enabled=app.config['ALERTS_ENABLED'],
+                           completed_counts=Meetup.completed_counts() if meetups else {})
 
 
 @app.route('/edit_listing/<int:listing_id>', methods=['GET', 'POST'])
 @login_required
 def edit_listing(listing_id):
-    user_email = session['user_email']
-    # Get the listing type from query param (GET) or form data (POST)
-    listing_type = request.args.get('listing_type') if request.method == 'GET' else request.form.get('listing_type')
-    
-    # Check if UNI is banned
-    user_uni = extract_uni(user_email)
-    if user_uni and is_uni_banned(user_uni):
-        flash("Error: Your account has been banned.", "error")
-        return redirect(url_for('index'))
-    
-    if not listing_type or listing_type not in ['seller', 'buyer']:
-        return "Invalid listing type - must be 'seller' or 'buyer'", 400
+    kind = (request.form if request.method == "POST" else request.args).get("listing_type")
+    listing = listing_for_change(kind, listing_id)
 
-    # Get the listing based on the specified type
-    if listing_type == 'seller':
-        listing = SellerListing.query.get_or_404(listing_id)
-        is_seller = True
-        owner_email = listing.user.email
-    else:  # listing_type == 'buyer'
-        listing = BuyerListing.query.get_or_404(listing_id)
-        is_seller = False
-        owner_email = listing.user.email
+    def form():
+        return render_template('edit_listing.html', listing=listing, listing_type=kind)
 
-    # Check if the user owns the listing (case insensitive comparison)
-    if (is_seller and listing.user.email.lower() != user_email.lower()) or \
-       (not is_seller and listing.user.email.lower() != user_email.lower()):
-        return redirect(url_for('index'))
-        
-    if request.method == 'POST' and 'dining_hall[]' in request.form:
-        
-        # Validate dining halls
-        dining_halls = request.form.getlist('dining_hall[]')
-        if not dining_halls:
-            flash("Error: Please select at least one dining hall.", "error")
-            return render_template('edit_listing.html', listing=listing, is_seller=is_seller, listing_type=listing_type)
-            
-        # Validate payment methods
-        payment_methods_list = request.form.getlist('payment_methods[]')
-        if not payment_methods_list:
-            flash("Error: Please select at least one payment method.", "error")
-            return render_template('edit_listing.html', listing=listing, is_seller=is_seller, listing_type=listing_type)
-            
-        # Update the listing with new values
-        listing.dining_hall = ", ".join(dining_halls)
-        listing.date = request.form.get('date')
-        listing.start_time = request.form.get('start_time')
-        listing.end_time = request.form.get('end_time')
-        try:
-            listing.price = float(request.form.get('price'))
-            if listing.price < 0:
-                flash("Error: Price cannot be negative.", "error")
-                return render_template('edit_listing.html', listing=listing, is_seller=is_seller, listing_type=listing_type)
-        except (ValueError, TypeError):
-            flash("Error: Please enter a valid price (number).", "error")
-            return render_template('edit_listing.html', listing=listing, is_seller=is_seller, listing_type=listing_type)
-        
-        listing.payment_methods = ", ".join(payment_methods_list)
-        
-        try:
-            db.session.commit()
-            return redirect(url_for('index'))
-        except Exception as e:
-            db.session.rollback()
-            return "Error updating listing", 500
+    if request.method == 'GET':
+        return form()
+    try:
+        values = parse_listing(request.form, datetime.now(ny_tz), kind)
+    except ValueError as error:
+        flash(str(error), "error")
+        return form(), 400
+    try:
+        if any(getattr(listing, field) != value for field, value in values.items()):
+            if app.config['MEETUPS_ENABLED']:
+                Meetup.withdraw_pending(kind, listing_id)
+            for field, value in values.items():
+                setattr(listing, field, value)
+        db.session.commit()
+    except SQLAlchemyError:
+        db.session.rollback()
+        flash("Could not save your changes. Try again.", "error")
+        return form(), 503
+    flash("Listing updated.", "success")
+    return redirect(url_for('index', type=kind))
 
-    # Show the edit form for both GET requests and initial POST verification
-    return render_template('edit_listing.html', listing=listing, is_seller=is_seller, listing_type=listing_type)
 
 @app.route('/profile')
 @login_required
@@ -485,220 +389,83 @@ def profile():
     return render_template('profile.html')
 
 
-
-
-
-#OTHER ROUTES
 @app.route('/send_connection_email', methods=['POST'])
 @login_required
 def send_connection_email():
-  listing_id = request.form.get('listing_id')
-  listing_type = request.form.get('listing_type')
+    # Existing email-only mode remains available without any new database tables.
+    if app.config["MEETUPS_ENABLED"]:
+        abort(409, "Refresh the page to propose a meetup.")
+    kind = request.form.get("listing_type")
+    key = request.form.get("listing_id", type=int)
+    if kind not in LISTINGS or not key or not 0 < key <= 2147483647:
+        abort(400)
+    sender = User.query.filter_by(email=session['user_email']).first()
+    if not sender:
+        abort(403)
+    listing = LISTINGS[kind].query.filter_by(id=key).with_for_update().first()
+    if not available(listing, datetime.now(ny_tz)):
+        abort(409, "This listing is no longer available.")
+    owner = listing.user
+    uni = extract_uni(owner.email)
+    if not uni or uni == extract_uni(sender.email) or is_uni_banned(uni) or uni in blocked_unis(sender.email):
+        abort(403)
+    contact = dict(listing_id=key, listing_type=kind, user_email=sender.email)
+    if ContactRecord.query.filter_by(**contact).first():
+        flash("Already introduced. Check your inbox.", "success")
+        return redirect(url_for("index", type=kind))
 
-  sender_email = session['user_email']
-
-  # Check if sender's UNI is banned
-  sender_uni = extract_uni(sender_email)
-  if sender_uni and is_uni_banned(sender_uni):
-    flash("Error: Your account has been banned.", "error")
-    return redirect(url_for('index'))
-  
-  sender = User.query.filter_by(email=sender_email).first()
-  sender_name = sender.name
-  sender_phone = sender.phone or ""
-  
-  # Get the listing and owner's email
-  if listing_type == 'seller':
-    receiver = SellerListing.query.get(listing_id)
-  else:
-    receiver = BuyerListing.query.get(listing_id) 
-  receiver_email = receiver.user.email
-  
-  # Extract UNIs for block checking
-  sender_uni = extract_uni(sender_email)
-  receiver_uni = extract_uni(receiver_email)
-  
-  # Check if sender has blocked receiver or receiver has blocked sender
-  if sender_uni and receiver_uni:
-    sender_blocked_receiver = BlockedUser.query.filter_by(
-      blocker_uni=sender_uni, 
-      blocked_uni=receiver_uni
-    ).first()
-    
-    receiver_blocked_sender = BlockedUser.query.filter_by(
-      blocker_uni=receiver_uni, 
-      blocked_uni=sender_uni
-    ).first()
-    
-    # If either user has blocked the other, just redirect back to index page silently
-    if sender_blocked_receiver or receiver_blocked_sender:
-      return redirect(url_for('index'))
-  
-  # Create a record of this contact
-  contact_record = ContactRecord(
-    listing_id=int(listing_id),  # Convert listing_id to integer
-    listing_type=listing_type,
-    user_email=sender_email
-  )
-  db.session.add(contact_record)
-  
-  # If receiver is buyer
-  if isinstance(receiver, BuyerListing):
-    buyer_name = receiver.user.name
-    buyer_email = receiver.user.email
-    buyer_phone = receiver.user.phone
-    # And sender is seller
-    seller_name = sender_name
-    seller_email = sender_email
-    
-    # Get sender's phone if available
-    seller_phone = sender_phone
-
-    # Format times to 12-hour format
-    start_time_formatted = format_time_to_12hour(receiver.start_time)
-    end_time_formatted = format_time_to_12hour(receiver.end_time)
-    # Format date without year
-    date_formatted = format_date_without_year(receiver.date)
-    # Format dining halls and payment methods
-    dining_halls_formatted = format_dining_halls(receiver.dining_hall)
-    payment_methods_formatted = format_payment_methods(receiver.payment_methods)
-
-    # Compose email
-    subject = "[Swipe Market] Potential Sale"
-    price_str = f"{receiver.price:.2f}" if receiver.price is not None else "0.00"
-    body = (
-      f"<p>Hi {buyer_name},</p>"
-      f"<p>{seller_name} is interested in selling a swipe to you! "
-      f"You can reach them at {seller_email}"
-    )
-    
-    # Add phone numbers if available
-    if seller_phone and seller_phone.strip() != "":
-      body += f" or via phone at {seller_phone}"
-    
-    if buyer_phone and buyer_phone.strip() != "":
-      body += f". {seller_name}, you can reach {buyer_name} at {buyer_email} or via phone at {buyer_phone}."
+    price = f"${listing.price:.2f}" if listing.price else "Free"
+    if listing.price:
+        price += " · " + escape(listing.payment_methods)
+    buyer, seller = (sender, owner) if kind == "seller" else (owner, sender)
+    body = (f"<p>{escape(buyer.name)} needs a swipe and {escape(seller.name)} can offer one.</p>"
+            f"<p>{escape(listing.dining_hall)} · {escape(listing.date)} · "
+            f"{escape(listing.start_time)}–{escape(listing.end_time)} Eastern · {price}</p>"
+            "<p>Reply to agree on the exact time and dining hall entrance. "
+            "Once you agree, please remove the listing if no more swipes are available.</p>")
+    recipients = ",".join([buyer.email, seller.email])
+    try:
+        db.session.add(ContactRecord(**contact))
+        db.session.flush()
+        message = create_message("trades@swipemarketcu.com", recipients,
+                                 "[Swipe Market] Meal swipe introduction", body,
+                                 reply_to=recipients)
+        send_message_raw(get_gmail_service(), message)
+    except Exception:
+        db.session.rollback()
+        flash("Could not confirm the email. Check your inbox before trying again.", "error")
     else:
-      body += f". {seller_name}, you can reach {buyer_name} at {buyer_email}."
-    
-    body += (
-      f"</p>"
-      f"<p>It's up to you guys to coordinate a meeting and exchange payment details. "
-      f"As a reminder, {buyer_name} wants to be swiped into {dining_halls_formatted} "
-      f"on {date_formatted} between {start_time_formatted} and {end_time_formatted} for ${price_str}. "
-      f"They can pay via {payment_methods_formatted}.</p>"
-      f"<p>Please REPLY ALL or reply directly to the other person! If you only reply directly to this email, they will not see it.</p>"
-      f"<p>{buyer_name}, remember to delete your listing on the website once you've agreed to the sale.</p>"
-      f"<p>Best,<br>Swipe Market</p>"
-    )
-    
-  # If receiver is seller
-  else:
-    seller_name = receiver.user.name
-    seller_email = receiver.user.email
-    seller_phone = receiver.user.phone
-    # And sender is buyer
-    buyer_name = sender_name
-    buyer_email = sender_email
-    
-    # Get sender's phone if available
-    buyer_phone = sender_phone
+        try:
+            db.session.commit()
+            flash("Introduction sent. Check your inbox.", "success")
+        except SQLAlchemyError:
+            db.session.rollback()
+            flash("Email sent, but we could not save its status. Check your inbox.", "error")
+    return redirect(url_for("index", type=kind))
 
-    # Format times to 12-hour format
-    start_time_formatted = format_time_to_12hour(receiver.start_time)
-    end_time_formatted = format_time_to_12hour(receiver.end_time)
-    # Format date without year
-    date_formatted = format_date_without_year(receiver.date)
-    # Format dining halls and payment methods
-    dining_halls_formatted = format_dining_halls(receiver.dining_hall)
-    payment_methods_formatted = format_payment_methods(receiver.payment_methods)
-
-    # Compose email
-    subject = "[Swipe Market] Potential Sale"
-    price_str = f"{receiver.price:.2f}" if receiver.price is not None else "0.00"
-    body = (
-      f"<p>Hi {seller_name},</p>"
-      f"<p>{buyer_name} is interested in buying a swipe from you! "
-      f"You can reach them at {buyer_email}"
-    )
-    
-    # Add phone numbers if available
-    if buyer_phone and buyer_phone.strip() != "":
-      body += f" or via phone at {buyer_phone}"
-    
-    if seller_phone and seller_phone.strip() != "":
-      body += f". {buyer_name}, you can reach {seller_name} at {seller_email} or via phone at {seller_phone}."
-    else:
-      body += f". {buyer_name}, you can reach {seller_name} at {seller_email}."
-    
-    body += (
-      f"</p>"
-      f"<p>It's up to you guys to coordinate a meeting and exchange payment details. "
-      f"As a reminder, the listing is for {dining_halls_formatted} on "
-      f"{date_formatted} between {start_time_formatted} and {end_time_formatted} and costs "
-      f"${price_str}. "
-      f"{seller_name} accepts {payment_methods_formatted}.</p>"
-      f"<p>Please REPLY ALL or reply directly to the other person! If you only reply directly to this email, they will not see it.</p>"
-      f"<p>{seller_name}, if this is the only swipe you want to sell from this listing, "
-      f"remember to delete your listing on the website once you've agreed to the sale.</p>"
-      f"<p>Best,<br>Swipe Market</p>"
-    )
-    
-  try:
-    gmail = get_gmail_service()
-  except RefreshError as e:
-    app.logger.error(f"Gmail token refresh failed: {e}")
-    flash("Email service authorization failure. Please re‐authorize.", "error")
-    return redirect(url_for('admin_authorize'))
-  system_addr = "trades@swipemarketcu.com"
-  message_body = create_message(
-      sender=system_addr, to=",".join([buyer_email, seller_email]), subject=subject, html_content=body)
-  try:
-    gmail.users().messages().send(userId='me', body=message_body).execute()
-    db.session.commit()
-    return redirect(url_for('index', show_popup='true', contacted_id=listing_id))
-  except HttpError as error:
-    app.logger.error(f"Gmail API error: {error}")
-    db.session.rollback()
-    flash("Error sending email. Please try again.", "error")
-    return redirect(url_for('index', error='true'))
-  except Exception as e:
-    app.logger.error(f"Unexpected email error: {e}")
-    db.session.rollback()
-    flash("Unexpected error while sending email.", "error")
-    return redirect(url_for('index', error='true'))
 
 @app.route('/delete_listing/<int:listing_id>', methods=['POST'])
 @login_required
 def delete_listing(listing_id):
-    user_email = session['user_email']
-    listing_type = request.form.get('listing_type')
-    if not user_email:
-        return "Unauthorized - Please log in", 401
-    
-    # Check if UNI is banned
-    user_uni = extract_uni(user_email)
-    if user_uni and is_uni_banned(user_uni):
-        return "Unauthorized - Your account has been banned", 403
-    
-    if not listing_type or listing_type not in ['seller', 'buyer']:
-        return f"Invalid listing type: {listing_type} - must be 'seller' or 'buyer'", 400
-
-    listing = (SellerListing if listing_type == 'seller' else BuyerListing).query.get_or_404(listing_id)
-    if listing.user.email.lower() != user_email.lower():
-        return "Unauthorized - You don't own this listing", 403
-
-    listing.is_active = False
-    db.session.commit()
-    return redirect(url_for('index'))
+    kind = request.form.get("listing_type")
+    listing = listing_for_change(kind, listing_id)
+    try:
+        if app.config["MEETUPS_ENABLED"]:
+            Meetup.withdraw_pending(kind, listing_id)
+        listing.is_active = False
+        db.session.commit()
+    except SQLAlchemyError:
+        db.session.rollback()
+        return "Could not remove the listing.", 503
+    return redirect(url_for("index", type=kind))
 
 
 # Routes for user profile management
 @app.route('/api/check_user', methods=['POST'])
 @login_required
 def check_user():
-    data = request.get_json(silent=True) or {}
-    email = data.get('email')
+    data = request.get_json(silent=True)
+    email = data.get('email') if isinstance(data, dict) else None
     if not isinstance(email, str) or not email:
         return jsonify({"exists": False, "error": "Email is required"}), 400
     if email.lower() != session['user_email'].lower():
@@ -718,48 +485,38 @@ def check_user():
 @app.route('/api/save_user', methods=['POST'])
 @login_required
 def save_user():
-    user_email = session['user_email']
-    name = request.json.get('name')
-    email = request.json.get('email')
-    phone = request.json.get('phone')
+    return save_profile(onboarding=True)
 
-    if request.json.get('email') != user_email:
-        return jsonify({"success": False, "error": "Email mismatch"}), 403
-    
-    if not email or not name:
-        return jsonify({"success": False, "error": "Name and email are required"}), 400
-    
-    # Validate email domain
-    if not validate_email_domain(email):
-        return jsonify({"success": False, "error": "Only Columbia and Barnard email addresses are allowed"}), 400
-    
-    # Check if UNI is banned
-    user_uni = extract_uni(email)
-    if user_uni and is_uni_banned(user_uni):
-        return jsonify({"success": False, "error": "Your account has been banned"}), 403
-    
-    # Check if user already exists
-    user = User.query.filter_by(email=email).first()
-    if user:
-        # Update existing user
-        user.name = name
-        user.phone = phone
-    else:
-        # Create new user
-        user = User(name=name, email=email, phone=phone)
-        db.session.add(user)
-    
+
+def save_profile(*, onboarding):
+    data = request.get_json(silent=True)
+    email = session["user_email"]
+    if not isinstance(data, dict) or data.get("email") != email:
+        return jsonify(success=False, error="Account changed. Refresh the page."), 403
+    name = data.get("name")
+    phone = data.get("phone", "")
+    if not isinstance(name, str) or not 1 <= len(name.strip()) <= 100:
+        return jsonify(success=False, error="Enter a display name of up to 100 characters."), 400
+    if not isinstance(phone, str) or not re.fullmatch(r"[0-9()+ .-]{0,50}", phone):
+        return jsonify(success=False, error="Check your phone number."), 400
+
     try:
+        user = User.query.filter_by(email=email).with_for_update().first()
+        if not user:
+            user = User(name=name.strip(), email=email, phone=phone.strip())
+            db.session.add(user)
+        elif not onboarding:
+            user.name = name.strip()
+            if "phone" in data:
+                user.phone = phone.strip()
+        # Another tab may have already finished onboarding. Do not overwrite it.
+        result = dict(success=True, name=user.name, email=user.email, phone=user.phone)
         db.session.commit()
-        return jsonify({
-            "success": True, 
-            "name": user.name, 
-            "email": user.email, 
-            "phone": user.phone
-        })
-    except Exception as e:
+        return jsonify(result)
+    except SQLAlchemyError:
         db.session.rollback()
-        return jsonify({"success": False, "error": str(e)}), 500
+        return jsonify(success=False, error="Could not save your profile. Refresh and retry."), 503
+
 
 @app.route('/api/get_contacted_listings', methods=['POST'])
 @login_required
@@ -798,12 +555,13 @@ def block_user():
         return jsonify({"success": False, "error": "Your account has been banned"}), 403
     
     # Get data from request
-    data = request.get_json()
-    blocked_uni = data.get('blocked_uni', '').strip().lower()
-    
-    if not blocked_uni:
-        return jsonify({"success": False, "error": "UNI to block is required"}), 400
-    
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict) or not isinstance(data.get("blocked_uni"), str):
+        return jsonify(success=False, error="Enter a UNI."), 400
+    blocked_uni = data["blocked_uni"].strip().lower()
+    if not re.fullmatch(r"[a-z0-9._+-]{1,20}", blocked_uni):
+        return jsonify(success=False, error="Enter a UNI without the email domain."), 400
+
     # Extract blocker's UNI
     blocker_uni = extract_uni(blocker_email)
     if not blocker_uni:
@@ -829,12 +587,14 @@ def block_user():
     )
     
     try:
+        if app.config['MEETUPS_ENABLED']:
+            Meetup.cancel_blocked(blocker_uni, blocked_uni)
         db.session.add(new_block)
         db.session.commit()
         return jsonify({"success": True, "message": "User blocked successfully"})
-    except Exception as e:
+    except SQLAlchemyError:
         db.session.rollback()
-        return jsonify({"success": False, "error": str(e)}), 500
+        return jsonify({"success": False, "error": "Could not update your settings."}), 500
 
 @app.route('/api/unblock_user', methods=['POST'])
 @login_required
@@ -850,12 +610,13 @@ def unblock_user():
         return jsonify({"success": False, "error": "Your account has been banned"}), 403
     
     # Get data from request
-    data = request.get_json()
-    blocked_uni = data.get('blocked_uni', '').strip().lower()
-    
-    if not blocked_uni:
-        return jsonify({"success": False, "error": "UNI to unblock is required"}), 400
-    
+    data = request.get_json(silent=True)
+    if not isinstance(data, dict) or not isinstance(data.get("blocked_uni"), str):
+        return jsonify(success=False, error="Enter a UNI."), 400
+    blocked_uni = data["blocked_uni"].strip().lower()
+    if not re.fullmatch(r"[a-z0-9._+-]{1,20}", blocked_uni):
+        return jsonify(success=False, error="Enter a UNI without the email domain."), 400
+
     # Extract blocker's UNI
     blocker_uni = extract_uni(blocker_email)
     if not blocker_uni:
@@ -874,9 +635,9 @@ def unblock_user():
         db.session.delete(block)
         db.session.commit()
         return jsonify({"success": True, "message": "User unblocked successfully"})
-    except Exception as e:
+    except SQLAlchemyError:
         db.session.rollback()
-        return jsonify({"success": False, "error": str(e)}), 500
+        return jsonify({"success": False, "error": "Could not update your settings."}), 500
 
 @app.route('/api/get_blocked_users', methods=['GET'])
 @login_required
@@ -962,45 +723,8 @@ def get_profile():
 @app.route('/api/update_profile', methods=['POST'])
 @login_required
 def update_profile():
-    # Get the user's email from the session
-    user_email = session.get('user_email')
-    if not user_email:
-        return jsonify({"success": False, "error": "Not authenticated"}), 401
-    
-    # Check if UNI is banned
-    user_uni = extract_uni(user_email)
-    if user_uni and is_uni_banned(user_uni):
-        return jsonify({"success": False, "error": "Your account has been banned"}), 403
-    
-    # Get data from request
-    data = request.get_json()
-    name = data.get('name')
-    phone = data.get('phone')
-    
-    if not name:
-        return jsonify({"success": False, "error": "Name is required"}), 400
-    
-    # Get or create user
-    user = User.query.filter_by(email=user_email).first()
-    if not user:
-        user = User(email=user_email)
-        db.session.add(user)
-    
-    # Update user data
-    user.name = name
-    user.phone = phone
-    
-    try:
-        db.session.commit()
-        return jsonify({
-            "success": True,
-            "name": user.name,
-            "email": user.email,
-            "phone": user.phone
-        })
-    except Exception as e:
-        db.session.rollback()
-        return jsonify({"success": False, "error": str(e)}), 500
+    return save_profile(onboarding=False)
+
 
 @app.route('/post_listings')
 def post_listings():
@@ -1009,131 +733,37 @@ def post_listings():
 @app.route('/submit_listing', methods=['POST'])
 @login_required
 def submit_listing():
-    user_email = session['user_email']
-        
-    # Validate email domain
-    if not validate_email_domain(user_email):
-        flash("Error: Only Columbia and Barnard email addresses are allowed.", "error")
-        return redirect(url_for('post_listings'))
-    # Check if UNI is banned
-    user_uni = extract_uni(user_email)
-    if user_uni and is_uni_banned(user_uni):
-        flash("Error: Your account has been banned.", "error")
-        return redirect(url_for('post_listings'))
-        
-    # Get values from the form
-    dining_halls = request.form.getlist('dining_hall[]')
-    if not dining_halls:
-        flash("Error: Please select at least one dining hall.", "error")
-        return redirect(url_for('post_listings'))
-        
-    dining_halls_str = ", ".join(dining_halls)
-    date = request.form.get('date')
-    start_time = request.form.get('start_time')
-    end_time = request.form.get('end_time')
-    price = request.form.get('price')
-    payment_methods_list = request.form.getlist('payment_methods[]')
-    
-    if not payment_methods_list:
-        flash("Error: Please select at least one payment method.", "error")
-        return redirect(url_for('post_listings'))
-        
-    payment_methods = ', '.join(payment_methods_list)
-    
-    listing_type = request.form.get('listing_type')
-
-    # Validate that if date is today, end time is in the future
+    kind = request.form.get("listing_type")
     now = datetime.now(ny_tz)
-    today_date = now.strftime("%Y-%m-%d")
-    
-    if date == today_date:
-        try:
-            end_hour, end_minute = map(int, end_time.split(':'))
-            end_datetime = now.replace(hour=end_hour, minute=end_minute, second=0, microsecond=0)
-            
-            if end_datetime < now:
-                flash("Error: For today's listings, end time must be in the future.", "error")
-                return redirect(url_for('post_listings'))
-        except Exception as e:
-            flash("Error: Invalid time format.", "error")
-            return redirect(url_for('post_listings'))
-
     try:
-        price_value = float(price)
-        if price_value < 0:
-            flash("Error: Price cannot be negative.", "error")
-            return redirect(url_for('post_listings'))
-    except (ValueError, TypeError):
-        flash("Error: Please enter a valid price (number).", "error")
-        return redirect(url_for('post_listings'))
+        values = parse_listing(request.form, now, kind)
+        weeks = request.form.getlist("weeks") or ["1"]
+        if len(weeks) != 1 or weeks[0] not in ("1", "2", "3", "4"):
+            raise ValueError("Choose between one and four weeks.")
+        first_day = date.fromisoformat(values["date"])
+        dates = [(first_day + timedelta(weeks=i)).isoformat() for i in range(int(weeks[0]))]
+        for day in dates[1:]:
+            validate_window(day, values["start_time"], values["end_time"], now)
+    except (ValueError, OverflowError) as error:
+        flash(str(error) if isinstance(error, ValueError) else "Choose an earlier date.", "error")
+        return render_template("post-listings.html"), 400
 
-    user = User.query.filter_by(email=user_email).first()
+    user = User.query.filter_by(email=session["user_email"]).first()
     if not user:
-        flash("Error: Please complete your profile before posting.", "error")
-        return redirect(url_for('post_listings'))
+        flash("Complete your profile before posting.", "error")
+        return render_template("post-listings.html"), 403
+    try:
+        # One transaction for the whole series. Each occurrence remains individually editable.
+        for day in dates:
+            db.session.add(LISTINGS[kind](user_id=user.id, **{**values, "date": day}))
+        db.session.commit()
+    except SQLAlchemyError:
+        db.session.rollback()
+        flash("Could not save the listing. Check your listings before trying again.", "error")
+        return render_template("post-listings.html"), 503
+    flash("Listing posted." if len(dates) == 1 else f"Posted {len(dates)} weekly listings.", "success")
+    return redirect(url_for('index', type=kind))
 
-    # Create new listing based on type
-    if listing_type == 'seller':
-        new_listing = SellerListing(
-            dining_hall=dining_halls_str,
-            date=date,
-            start_time=start_time,
-            end_time=end_time,
-            price=price_value,
-            payment_methods=payment_methods,
-            user_id=user.id
-        )
-    else:  # listing_type == 'buyer'
-        new_listing = BuyerListing(
-            dining_hall=dining_halls_str,
-            date=date,
-            start_time=start_time,
-            end_time=end_time,
-            price=price_value,
-            payment_methods=payment_methods,
-            user_id=user.id
-        )
-
-    # Add new listing to database
-    db.session.add(new_listing)
-    db.session.commit()
-
-    # Redirect to Swipe Market page
-    return redirect(url_for('index'))
-
-def format_dining_halls(dining_halls_str):
-    if not dining_halls_str:
-        return "any dining hall"
-    
-    dining_halls = [dh.strip() for dh in dining_halls_str.split(',')]
-    
-    if "Any" in dining_halls:
-        return "any dining hall"
-    
-    if len(dining_halls) == 1:
-        return dining_halls[0]
-    
-    if len(dining_halls) == 2:
-        return f"{dining_halls[0]} or {dining_halls[1]}"
-    
-    return f"{', '.join(dining_halls[:-1])}, or {dining_halls[-1]}"
-
-def format_payment_methods(payment_methods_str):
-    if not payment_methods_str:
-        return "any payment method"
-    
-    payment_methods = [pm.strip() for pm in payment_methods_str.split(',')]
-    
-    if "Any" in payment_methods:
-        return "any payment method"
-    
-    if len(payment_methods) == 1:
-        return payment_methods[0]
-    
-    if len(payment_methods) == 2:
-        return f"{payment_methods[0]} or {payment_methods[1]}"
-    
-    return f"{', '.join(payment_methods[:-1])}, or {payment_methods[-1]}"
 
 if __name__ == '__main__':
    app.run(host='0.0.0.0',port=5000)
