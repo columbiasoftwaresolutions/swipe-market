@@ -5,8 +5,8 @@ The caller checks consent and rate limits. Only this map supplies destinations.
 """
 import json
 import re
-
 from html import escape
+from urllib.parse import quote
 
 import requests
 
@@ -70,13 +70,33 @@ def configured_transport(env, testers):
 
 def _preview(text):
     return (isinstance(text, str) and text.startswith("[Test] ") and text.isprintable()
-            and 7 < len(text) <= 500)
+            and 7 < len(text) <= 720)
+
+
+def _reply_drafts(inbox, message):
+    """Only prepare a draft in the student's mail app. Opening it does nothing."""
+    actions = []
+    for command in message.get("commands", {}).get("email", []):
+        if not isinstance(command, str) or not re.fullmatch(r"[A-Z0-9. ]{1,80}", command):
+            continue
+        link = "mailto:" + quote(inbox, safe="@") + "?subject=Swipe%20Market&body=" + quote(command)
+        actions.append(f'<a href="{escape(link)}">{escape(command)}</a>')
+    options = ("<p>Choose a reply, then send the draft from your own university address.</p><p>"
+               + "<br>".join(actions) + "</p>") if actions else ""
+    return options + "<p>Or reply with one command on its own line. Reply STOP to turn off email updates.</p>"
 
 
 class _Transport:
     def __init__(self, settings, recipients):
         self._settings = settings
         self._recipients = recipients
+        self.reply_to = None
+
+    def phone_for(self, address):
+        return self._recipients.get(address.lower()) if self.phone_suffix(address) else None
+
+    def address_for_phone(self, number):
+        return next((a for a, n in self._recipients.items() if n and n == number), None)
 
     def available(self, address):
         if not isinstance(address, str) or address.lower() not in self._recipients:
@@ -114,10 +134,11 @@ class _Transport:
                 return False
             # The same Gmail send-only path as introductions. Never fall
             # back to production environment credentials in this process.
-            body = ("<p>" + escape(message["email"]) + "</p>"
-                    "<p>Turn off test email updates in My meetups.</p>")
+            body = ("<p>" + escape(message["email"]) + "</p>" +
+                    (_reply_drafts(self.reply_to, message) if self.reply_to
+                     else "<p>Turn off test email updates in My meetups.</p>"))
             mime = create_message("trades@swipemarketcu.com", address,
-                                  "Swipe Market " + message["subject"], body)
+                                  "Swipe Market " + message["subject"], body, reply_to=self.reply_to)
             try:
                 service = get_gmail_service(
                     client_id=cfg["STAGING_GMAIL_CLIENT_ID"],

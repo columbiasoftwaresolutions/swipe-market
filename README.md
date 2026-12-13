@@ -8,14 +8,14 @@ The homepage shows current and upcoming offers or requests, sorted by New York d
 
 Email mode supports free swipes only. Existing paid records remain intact, but paid introductions, new paid posts and paid alert matches are paused. Confirming an introduction shares both students’ names and university email addresses. Phone numbers stay private. The introduction does not reserve a swipe. Owners should remove filled listings. Expired listings are filtered on read, so visiting the homepage does not write to the database. Reports must consider the end time as well as the active flag.
 
-## Paid exchanges outside staging
+## Paid exchanges
 
 The meetup flow coordinates an in-person exchange. Swipe Market cannot see a dining hall scan, hold money, verify a payment, or issue refunds. Check-ins and completions are student statements. Before enabling paid exchanges, confirm campus rules and agree who will review reports and how long they will be retained.
 
-- For a paid meetup, wait until both people are at the entrance to check in. Neither email is shown before both check-ins. The first check-in locks the reservation against cancellation and reopening. Never pay in advance. Verify funds in person without relying on a screenshot.
-- Each participant uses **Mark complete** and **Confirm swipe** only after entry and payment. A single confirmation gives neither person credit. Both confirmations move the exchange to **Past meetups**.
+- For a paid meetup, wait until both people are at the entrance to check in. Outside staging, neither email is shown before both check-ins. In staging each person can choose to share contact details after acceptance. The first check-in locks the reservation against cancellation and reopening. Never pay in advance. Verify funds in person without relying on a screenshot.
+- Each participant uses **Mark complete** and **Confirm swipe** only after entry and payment. Only when both confirm does the exchange count as complete and move to **Past meetups**.
 - If something goes wrong, use **Report a problem** instead. Each participant can save one reason on an accepted, unfinished paid exchange through 24 hours after its scheduled time. No-show reporting begins at the scheduled time. After the check-in window ends, find the exchange under **Past meetups**. A block after check-in preserves a limited reporting view.
-- A report pauses the exchange, hides contact details, prevents completion and keeps that listing closed. The other participant cannot see the reason. Reports are stored on the meetup record, without email, automatic penalties, or automatic resolution. Restricted review requires an authorized operator. The offline preview and local staging use disposable records only.
+- A report pauses the exchange, hides contact details, prevents completion and keeps that listing closed. The other participant cannot see the reason. The meetup record stores the report. Any staging notice says only that the exchange is paused. There are no automatic penalties or resolutions. Restricted review requires an authorized operator. The offline preview and local staging use disposable records only.
 
 ## Setup
 
@@ -33,24 +33,41 @@ gunicorn --workers 1 --threads 1 --bind "0.0.0.0:$PORT" staging:app
 
 Staging uses an empty in-memory database, a separate session cookie and a random session key. Restarting clears all records. Unlisted accounts cannot sign in. Guests cannot see test listings. Analytics, introductions by email and outbound listing alerts are disabled. Staging refuses inherited production database, session or mail secrets. Test sign-in and a contact introduction first. Set `STAGING_MEETUPS=1` or `STAGING_ALERTS=1` to rehearse optional flows. Use synthetic listings. Keep real phone numbers out of profiles.
 
-### Test wallet and disputes
+### Test the meetup by text or email
 
-With staging meetups on, each user starts with $25 of simulated credit. The staging entry point creates one extra in-memory table. There is no payment provider or live migration for the test wallet. Use exactly one synchronous web worker with one request thread. The balance check and reservation depend on serial request handling.
+Set `STAGING_MEETUPS=1`. Make a test profile before trying replies. Leave `STAGING_DELIVERY` unset for a private simulation with sample numbers and no sends. Under **My meetups**, open **Try replies by text and email**. Try a proposal as one tester and accept as another. Test prices and payment methods are for planning only. Never exchange money while testing. Staging stores contact choices in a single extra in-memory table. Production needs no new table for this prototype.
 
-1. The buyer authorizes the exact price in cents on proposing a purchase or accepting a seller's offer. Acceptance rechecks available credit and creates a single hold in the reservation transaction. A pending proposal moves no credit. A cancellation before anyone checks in returns the hold.
-2. Both students check in before using the swipe. After entry, each chooses **Mark complete** and **Confirm swipe**. Both confirmations release the hold. A duplicate action cannot transfer credit twice.
-3. A problem report freezes the credit. After the 30-minute check-in window, an unreported meetup with fewer than two check-ins automatically returns credit to the buyer. With both check-ins and a missing confirmation, credit stays frozen for review. Timeout outcomes are computed on read. The simulation cannot independently verify entry.
-4. To rehearse a decision, designate a separate nonparticipating tester as `STAGING_REVIEWER`. That signed-in tester can list disputed IDs using `GET /api/meetups/review` and post a JSON object with a single `decision` field of `refund` or `release` to `/api/meetups/<id>/review`. Decisions are final for that test hold and do not award completion credit. With no reviewer, disputes remain frozen until restart.
+| Goal | What to send |
+| --- | --- |
+| Turn on one channel | Send `START` and then `YES` with the new code. Repeat separately for the other channel. |
+| Check a meetup | Send `STATUS`. If several meetups are open, use the numbered meetup and its current `STATUS` command. `STATUS 2` opens the next page. |
+| Reply to a request | Use `ACCEPT` or `PASS` with its code. Use `LEAVE` to withdraw or cancel while allowed. `CANCEL` is an opt-out word. |
+| Meet at the door | Both students send `HERE` with their own codes for paid swipes. Each then uses `DONE` and sends the new `CONFIRM` command after the exchange. Free swipes also need both confirmations. |
+| Report a problem | Use `PROBLEM` with the code for a paid exchange, or `NOSHOW` from the scheduled time. Reports are available up to 24 hours after the appointment. |
+| Coordinate directly | After acceptance, use `SHARE EMAIL` or `SHARE PHONE` with the code and then confirm. Only the chosen detail goes to this match. The phone must come from the verified test directory. |
+| Withdraw sharing | Use `HIDE` with the meetup code, or `HIDE ALL` without a code to hide your details on all current meetups. Previously seen, delivered or in-flight details cannot be recalled. |
+| Stop updates | Send `STOP` for that channel. Contact sharing is separate. You can also change preferences in **My meetups**. |
+
+Send exactly one command per message. Use the latest code for your own account, meetup and channel. Menu codes last up to 30 minutes and may expire sooner after either participant acts. Enrollment, sharing and completion confirmations use a separate five-minute code. A new confirmation prompt replaces the previous prompt on that channel. Send `STATUS` to refresh. Unanswered requests expire. A missed check-in or confirmation leaves the exchange incomplete. A report pauses it. None of these actions moves money.
 
 ### Optional delivery to consenting testers
 
-By default **Text and email previews** shows only a private simulation of the latest update per meetup. The standalone demo has no delivery path. Staging can send actual test notices using the existing Swipe Market Gmail integration and, separately, Twilio. Leave `STAGING_DELIVERY` unset to keep all delivery off.
+The standalone demo has no delivery path. Staging can send actual test notices using the existing Swipe Market Gmail integration and, separately, Twilio. Leave `STAGING_DELIVERY` unset to keep all delivery off.
 
 - To enable a controlled rehearsal, choose `email`, `sms` or `both` for `STAGING_DELIVERY`. Store `STAGING_DELIVERY_RECIPIENTS` privately as a JSON object mapping each consenting test account to its verified E.164 phone number or JSON null for email only. All recipients must also belong to `STAGING_TESTERS`. Never use a profile phone as verification.
 - Email uses the existing `trades@swipemarketcu.com` Workspace sender and Gmail send-only scope. Configure a separate authorization for that mailbox with `STAGING_GMAIL_CLIENT_ID`, `STAGING_GMAIL_CLIENT_SECRET` and `STAGING_GMAIL_REFRESH_TOKEN` in the private service settings. Keep the live refresh token, credentials and mailbox password out of staging.
 - SMS requires `STAGING_TWILIO_ACCOUNT_SID`, `STAGING_TWILIO_KEY_SID`, `STAGING_TWILIO_KEY_SECRET` and an approved `STAGING_SMS_FROM` number. Confirm sender registration, tester ownership and consent, opt-out handling and potential charges before enabling. Keep sender and recipient details out of Git.
-- Each student must enable their own channels under **My meetups**. Both start off and reset on restart. Students can turn them off there or reply STOP to texts. A provider opt-out is independent of the in-app preference. Never re-enroll someone who withdrew consent.
-- Explicit meetup actions and review decisions can trigger a private update after commit. Automatic withdrawals on listing changes are preview-only. Deadline notifications require the opted-in student to refresh or keep the inbox open within an hour after expiry. Delivery runs on a separate in-process queue, without retries or delivery guarantees. Restart can discard pending notices. Each channel is limited to 20 attempts per tester per hour while the process runs. The inbox remains the source of truth.
+- Each student must enable their own channels in **My meetups** or by verified reply. Both start off and reset on restart. A provider opt-out is independent of the in-app preference. Never re-enroll someone who withdrew consent.
+- Explicit actions trigger best-effort notices after commit. Automatic withdrawals on listing edits are preview-only. While the single test worker is awake, it checks every 30 seconds for missed check-ins or missing confirmations from the last hour. The inbox can also request a check. The queue drops expired or superseded updates and does not retry uncertain sends. A restart loses records and pending notices. Each channel allows 20 outbound attempts per tester per hour, including replies. A failed or delayed message never proves a meetup was completed.
+
+### Enable inbound replies only for a controlled test
+
+Keep the inbound flags off until the matching outbound service, consenting tester map and private HTTPS host are ready. Configure `STAGING_REPLY_ORIGIN` as the exact public HTTPS origin without a trailing slash, path or query. Real delivery disables the browser reply simulator. The signed callbacks look up a preverified tester who already has a staging profile. The server limits ordinary incoming commands to 20 per minute per tester and channel. Opt-out and bulk revocation remain available.
+
+- For SMS, set `STAGING_SMS_REPLIES=1` and the private `STAGING_TWILIO_AUTH_TOKEN` for signature checks. Configure the approved sending number to POST inbound messages to `/hooks/meetups/sms` at that origin. Check carrier and provider opt-outs in a consenting rehearsal. Provider-side blocks can prevent a text from reaching the app.
+- For email, set `STAGING_EMAIL_REPLIES=1`, a dedicated test inbox as `STAGING_REPLY_EMAIL` and a separate high-entropy `STAGING_REPLY_SECRET` of at least 32 printable non-space characters. The existing sender keeps send-only access. Its Reply-To points to the test inbox. Email actions open drafts that the tester must send.
+- Install `scripts/MeetupReplies.gs` only on that separate inbox. Enable the Gmail v1 advanced service and scopes `gmail.readonly` and `script.external_request`. Keep the script private. Set the same origin, inbox and secret as private script properties plus `STAGING_REPLY_SENDERS` as a comma-separated list of verified university addresses. Run `pollMeetupReplies` every minute during the approved test only. It signs commands for `/hooks/meetups/email`. Remove the trigger to stop polling.
+- For the first email, use the subject **Swipe Market** with just `START` in the body. Reply from the same university address with one plain-text command above the quote. Omit signatures, attachments, other recipients and forwarding. Ambiguous, automated or unauthenticated replies are ignored. The relay checks aligned SPF, DKIM and DMARC and accepts mail received within five minutes. Test each mailbox before relying on replies.
 
 ## Local checks
 

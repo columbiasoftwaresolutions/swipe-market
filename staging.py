@@ -22,31 +22,39 @@ os.environ.update(
 )
 
 from app import (app, db, validate_email_domain, check_tables, User, SellerListing,
-                 BuyerListing, ContactRecord, BlockedUser, Meetup, ListingAlert)
-from demo_holds import install
-from meetups import GRACE
+                 BuyerListing, ContactRecord, BlockedUser, Meetup, ListingAlert, is_uni_banned)
+from staging_clock import install_clock
+from staging_replies import Replies, install_contacts
+from reply_hooks import register_hooks
 from staging_delivery import Delivery
 from staging_transport import configured_transport
 
 if not all(validate_email_domain(address) for address in testers):
     raise RuntimeError("Staging testers must have university email addresses.")
-reviewer = os.getenv("STAGING_REVIEWER", "").strip().lower()
-if reviewer and reviewer not in testers:
-    raise RuntimeError("The optional staging reviewer must also be an allowed tester.")
-app.config.update(STAGING=True, STAGING_TESTERS=testers, STAGING_REVIEWER=reviewer,
-                  SESSION_COOKIE_NAME="swipe_test_session")
+app.config.update(STAGING=True, STAGING_TESTERS=testers, SESSION_COOKIE_NAME="swipe_test_session")
 
 with app.app_context():
     if str(db.engine.url) != "sqlite:///:memory:":
         raise RuntimeError("Refusing to initialize a persistent database.")
     models = [User, SellerListing, BuyerListing, ContactRecord, BlockedUser]
     if app.config["MEETUPS_ENABLED"]:
-        models.extend([Meetup, install(app, db, Meetup, GRACE)])
+        contact = install_contacts(db, Meetup)
+        models.extend([Meetup, contact])
+        destinations = {}
         transport = configured_transport(os.environ, testers)
         if transport:
             app.extensions["test_delivery"] = Delivery(transport, ThreadPoolExecutor(max_workers=2))
             app.config["STAGING_DELIVERY"] = True
+            channels = register_hooks(app, os.environ, transport, app.extensions["meetup_receiver"])
+            if "email" in channels:
+                transport.reply_to = destinations["email"] = os.environ["STAGING_REPLY_EMAIL"].lower()
+            if "sms" in channels:
+                destinations["sms"] = os.environ["STAGING_SMS_FROM"]
+        app.extensions["staging_replies"] = Replies(app.extensions.get("test_delivery"), testers, contact, destinations)
     if app.config["ALERTS_ENABLED"]:
         models.append(ListingAlert)
     db.metadata.create_all(db.engine, tables=[model.__table__ for model in models])
     check_tables()
+
+if app.config.get("STAGING_DELIVERY"):
+    install_clock(app, db, Meetup, BlockedUser, is_uni_banned, app.extensions["test_delivery"])

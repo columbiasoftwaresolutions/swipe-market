@@ -230,7 +230,7 @@ def check_tables():
     if app.config["MEETUPS_ENABLED"]:
         tables.append(Meetup)
         if app.config.get("STAGING"):
-            tables.append(app.extensions["demo_hold"])
+            tables.append(app.extensions["staging_replies"].contact_model)
     if app.config["ALERTS_ENABLED"]:
         tables.append(ListingAlert)
     with db.engine.connect() as conn:
@@ -372,8 +372,6 @@ def edit_listing(listing_id):
         return form()
     try:
         values = parse_listing(request.form, datetime.now(ny_tz), kind)
-        if values["price"] and app.config.get("STAGING"):
-            values["payment_methods"] = "Any"
         if values["price"] and not app.config["MEETUPS_ENABLED"]:
             raise ValueError("Paid swipes require in-person meetups. Your listing hasn’t changed.")
     except ValueError as error:
@@ -714,8 +712,6 @@ def submit_listing():
     now = datetime.now(ny_tz)
     try:
         values = parse_listing(request.form, now, kind)
-        if values["price"] and app.config.get("STAGING"):
-            values["payment_methods"] = "Any"
         if values["price"] and not app.config["MEETUPS_ENABLED"]:
             raise ValueError("Paid swipes require in-person meetups. Only free swipes are available right now.")
         weeks = request.form.getlist("weeks") or ["1"]
