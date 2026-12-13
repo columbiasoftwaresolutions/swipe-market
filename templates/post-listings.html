@@ -1,7 +1,6 @@
 <!DOCTYPE html>
 <html lang="en">
 {% set editing = editing|default(false) %}
-{% set test_holds = config.STAGING and config.MEETUPS_ENABLED %}
 {% set initial = listing if editing else listing_defaults() %}
 {% set kind = listing_type if editing else request.form.get('listing_type', request.args.get('type')) %}
 {% set postback = request.method == 'POST' %}
@@ -80,7 +79,6 @@
       <p class="lf-notice">Only free swipes are available while meetups are off. Never send money for a free swipe.</p>
     {% endif %}
     <form id="listingForm" method="post" data-editing="{{ 'true' if editing else 'false' }}"
-          {% if test_holds %}data-test-holds="1"{% endif %}
           action="{{ url_for('edit_listing', listing_id=listing.id) if editing else url_for('submit_listing') }}">
       {% if editing %}
         <input type="hidden" name="listing_type" value="{{ kind }}">
@@ -132,7 +130,7 @@
       </fieldset>
       <div class="lf-price">
         <label>
-          <span id="price-label">{{ 'Test credit per swipe ($)' if test_holds else 'Price per swipe ($)' }}</span>
+          <span id="price-label">Price per swipe ($)</span>
           <input type="number" id="price" name="price" min="0" max="999999999999.99" step="0.01"
                  inputmode="decimal" placeholder="0.00"
                  {% if not config.MEETUPS_ENABLED and not editing %}value="0" readonly{% else %}value="{{ amount }}"{% endif %} required>
@@ -143,15 +141,11 @@
         </label>
       </div>
       <small id="price-help" aria-live="polite">Enter $0 for a free swipe.</small>
-      {% if config.STAGING %}
-        <input type="hidden" name="payment_methods[]" value="Any">
-      {% else %}
-        {{ choices('payment-method-group', 'payment_methods', PAYMENT_METHODS, methods, 'Payment methods') }}
-      {% endif %}
+      {{ choices('payment-method-group', 'payment_methods', PAYMENT_METHODS, methods, 'Payment methods') }}
       <p class="lf-notice">
         {% if config.get('MEETUPS_ENABLED') %}
-          {% if test_holds %}
-            Use test credit only. Each student starts with $25. Accepting a paid meetup puts the buyer’s credit on hold until both students check in and confirm entry. Never send real money.
+          {% if config.STAGING %}
+            Choose how you would pay in person. This is a test. Don’t send money.
           {% else %}
             For paid swipes, meet and check in together. Never pay in advance. Confirm only after entry and payment.
           {% endif %}

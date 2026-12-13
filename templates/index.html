@@ -21,7 +21,7 @@
     {% endif %}
   </head>
   <body>
-    {% set test_holds = config.STAGING and config.MEETUPS_ENABLED %}
+    {% set test_meetups = config.STAGING and config.MEETUPS_ENABLED %}
     <div id="g_id_onload" data-client_id="{{ config.GOOGLE_CLIENT_ID }}"
          data-callback="handleCredentialResponse" data-auto_prompt="false"></div>
     <header class="market-header">
@@ -83,15 +83,13 @@
                 <option value="tomorrow">Tomorrow</option>
               </select>
             </label>
-            <label>{{ 'Price' if config.STAGING else 'Payment' }}
+            <label>Payment
               <select id="market-payment">
-                <option value="Any">{{ 'All prices' if config.STAGING else 'Any method' }}</option>
+                <option value="Any">Any method</option>
                 <option value="Free">Free only</option>
-                {% if not config.STAGING %}
-                  {% for method in PAYMENT_METHODS if method not in ('Any', 'Free') %}
-                    <option>{{ method }}</option>
-                  {% endfor %}
-                {% endif %}
+                {% for method in PAYMENT_METHODS if method not in ('Any', 'Free') %}
+                  <option>{{ method }}</option>
+                {% endfor %}
               </select>
             </label>
             <label>Sort by
@@ -125,7 +123,7 @@
                 {% set completed = completed_counts.get(listing.user_id, 0) if completed_counts else 0 %}
                 <div class="market-card" id="listing-{{ kind }}-{{ listing.id }}" data-type="{{ kind }}" data-date="{{ listing.date }}"
                      data-start="{{ listing.start_time }}" data-end="{{ listing.end_time }}"
-                     data-halls="{{ listing.dining_hall }}" data-payment="{{ 'Any' if config.STAGING and not free else listing.payment_methods }}"
+                     data-halls="{{ listing.dining_hall }}" data-payment="{{ listing.payment_methods }}"
                      data-price="{{ listing.price }}">
                   <h2 class="market-day">{{ listing.date }}</h2>
                   <article class="market-row">
@@ -140,7 +138,6 @@
                       </div>
                       <div class="market-methods">
                         {%- if free -%}No payment needed
-                        {%- elif config.STAGING -%}Test credit only
                         {%- else -%}{{ 'Any payment method' if listing.payment_methods == 'Any' else listing.payment_methods }}
                         {%- endif -%}
                       </div>
@@ -187,8 +184,8 @@
 
     <dialog id="howItWorksPopup" class="market-dialog" aria-labelledby="market-help-title">
       <h2 id="market-help-title">How Swipe Market works</h2>
-      {% if test_holds %}
-        <p>You start with $25 in test credit. Never send real money. {% if config.STAGING_DELIVERY %}Eligible testers can opt in to real texts and emails under My meetups.{% else %}Texts and emails appear here as previews.{% endif %}</p>
+      {% if test_meetups %}
+        <p>This is a test. Never send money. {% if config.STAGING_DELIVERY %}Eligible testers can opt in to real texts and emails under My meetups.{% else %}Texts and emails appear here as previews.{% endif %}</p>
       {% elif config.STAGING %}
         <p>Try a free swipe. No money changes hands and no email is sent.</p>
       {% else %}
@@ -196,10 +193,12 @@
       {% endif %}
       <ol>
         <li>Select <strong>I need a swipe</strong> to find someone to swipe you in, or <strong>I have a swipe</strong> to find a student looking for one.</li>
-        {% if test_holds %}
-          <li>Choose a hall and time. Once the meetup is accepted, the app holds the buyer’s test credit. Free swipes skip the hold.</li>
-          <li>For a paid swipe, both students check in at the entrance. After entry, each chooses <strong>Mark complete</strong> and then <strong>Confirm swipe</strong>. Both confirmations release the credit to the seller.</li>
-          <li>Save a report to pause the exchange for review. Otherwise, when check-in closes 30 minutes after the meetup time, a missed check-in returns the credit to the buyer. Two check-ins without both confirmations trigger a review.</li>
+        {% if test_meetups %}
+          <li>Choose a hall and time. For a paid swipe, agree on a payment method. Swipe Market never handles money.</li>
+          <li>{% if config.STAGING_DELIVERY %}Use <strong>My meetups</strong> to choose text or email updates. If replies are available, send START and follow the instructions.{% else %}Open <strong>Try replies by text and email</strong> under My meetups. Choose a channel, try START and then use the YES button with your code. Send STATUS for the next steps.{% endif %}</li>
+          <li>After acceptance you can share your email or phone with just this match. You can stop future sharing, but they may keep copies. Turning off updates is separate.</li>
+          <li>For a paid swipe, both students check in at the entrance. Practice confirming entry and payment with <strong>Mark complete</strong> and <strong>Confirm swipe</strong>. Both students must confirm.</li>
+          <li>A missing confirmation leaves the exchange incomplete. If someone doesn’t show or there’s a problem with payment or entry, use <strong>Report a problem</strong>.</li>
         {% elif config.STAGING %}
           <li>Choose a hall and time. A listing marked “Any” includes your choice.</li>
           <li>Choose <strong>Contact seller</strong> or <strong>Contact buyer</strong> to try a test introduction.</li>

@@ -6,26 +6,47 @@
   </div>
   {% if config.STAGING %}
     <div id="mu-sandbox" hidden>
-      <div class="mu-balance">
-        <strong>Test wallet</strong>
-        <div id="mu-wallet" role="status"></div>
-      </div>
       <fieldset id="mu-delivery" hidden disabled aria-describedby="mu-consent">
-        <legend>Real messages for test meetups</legend>
-        <p id="mu-consent">Choose how Swipe Market may send you actual test meetup updates. Message frequency varies. <span id="mu-text-terms" hidden>Message and data rates may apply. Reply STOP to stop texts. </span>You can opt out here anytime.</p>
-        <label id="mu-sms-choice" hidden><input id="mu-sms" type="checkbox" autocomplete="off" disabled>
-          <span>Text my number ending in <span id="mu-suffix"></span></span>
-        </label>
-        <label id="mu-email-choice" hidden><input id="mu-email" type="checkbox" autocomplete="off" disabled>Email my university address</label>
-        <div class="mu-actions">
+        <legend id="mu-delivery-title">Text and email updates</legend>
+        <div id="mu-consent">
+          <p id="mu-consent-note"></p>
+          <p id="mu-text-terms" hidden>Message and data rates may apply. Reply STOP to stop texts.</p>
+        </div>
+        <div class="mu-choices">
+          <label id="mu-sms-choice" hidden><input id="mu-sms" type="checkbox" autocomplete="off" disabled>
+            <span>Texts · ••• <span id="mu-suffix"></span></span>
+          </label>
+          <label id="mu-email-choice" hidden><input id="mu-email" type="checkbox" autocomplete="off" disabled>
+            <span id="mu-email-label">University email</span>
+          </label>
           <button id="mu-save-delivery" type="button" class="mu-primary" disabled>Save choices</button>
-          <button id="mu-stop-delivery" type="button" hidden>Turn off all messages</button>
+          <button id="mu-stop-delivery" type="button" hidden>Turn off updates</button>
         </div>
         <p id="mu-delivery-status" role="status"></p>
+        <div id="mu-compose"></div>
       </fieldset>
       <details id="mu-inbox">
         <summary id="mu-message-count">Text and email previews</summary>
         <p id="mu-preview-note">Latest text and email for each meetup. Nothing is sent.</p>
+        <form id="mu-reply" hidden autocomplete="off">
+          <div class="mu-choices">
+            <label for="mu-reply-channel">Try a reply by</label>
+            <select id="mu-reply-channel">
+              <option value="sms" id="mu-option-sms">Text</option>
+              <option value="email" id="mu-option-email">Email</option>
+            </select>
+            <button type="button" id="mu-start">START</button>
+            <button type="button" id="mu-check">STATUS</button>
+            <button type="button" id="mu-stop">STOP</button>
+          </div>
+          <div class="mu-choices">
+            <input id="mu-command" aria-label="Simulated reply" required maxlength="80"
+                   placeholder="Enter a command or use a button" spellcheck="false" autocorrect="off">
+            <button id="mu-send-command" type="submit" class="mu-primary">Try reply</button>
+          </div>
+          <div id="mu-response" role="status" tabindex="-1"></div>
+          <div class="mu-actions" id="mu-suggestions"></div>
+        </form>
         <ul id="mu-messages" aria-label="Student notification previews"></ul>
       </details>
     </div>
@@ -41,7 +62,7 @@
 <dialog class="meetup" id="meetup-dialog" aria-labelledby="mu-title" aria-describedby="mu-summary">
   <form id="mu-form" method="dialog"
         {% if config.STAGING %}data-sandbox="1"{% endif %}
-        data-halls='{{ DINING_HALLS|tojson }}' data-methods='{{ ([] if config.STAGING else PAYMENT_METHODS)|tojson }}'>
+        data-halls='{{ DINING_HALLS|tojson }}' data-methods='{{ PAYMENT_METHODS|tojson }}'>
     <h2 id="mu-title">Propose a meetup</h2>
     <p id="mu-summary"></p>
     <label>Meet at the entrance to
@@ -51,7 +72,7 @@
       <input type="time" name="time" required aria-describedby="mu-window">
     </label>
     <p id="mu-window"></p>
-    <label id="mu-pay" hidden>{{ 'Test funds' if config.STAGING else 'Payment at the door' }}
+    <label id="mu-pay" hidden>Payment at the door
       <select name="payment" disabled required></select>
     </label>
     <p id="mu-terms"></p>
