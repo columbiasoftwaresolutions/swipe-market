@@ -10,7 +10,19 @@ In email mode, confirming an introduction shares both students’ names and univ
 
 ## Setup
 
-The Flask application uses PostgreSQL, Google sign-in and Gmail. Set a stable private `SECRET_KEY`, `DATABASE_URL`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` and `GMAIL_REFRESH_TOKEN` in the host's secret manager. The existing authorization flow also uses `MAIL_USERNAME`. Keep credentials and database exports outside Git. Use a separate test environment with synthetic data and a fake notification sender during development.
+The Flask application uses PostgreSQL, Google sign-in and Gmail. Set a stable private `SECRET_KEY`, `DATABASE_URL`, `GOOGLE_CLIENT_ID`, `GOOGLE_CLIENT_SECRET` and `GMAIL_REFRESH_TOKEN` in the host's secret manager. Use a randomly generated session key with at least 32 bytes of entropy. The web pages and server use the same configured Google client ID. The browser-based token setup routes have been retired. Provision or renew the sender's credentials privately. Keep credentials and database exports outside Git.
+
+The production entry point is `app:app`. Use `/readyz` to check database availability and the columns required by the enabled features. It requests zero rows and returns a generic HTTP 503 if a check fails. The lighter `/healthz` checks only whether the application process is responding.
+
+## Isolated staging
+
+Create a separate HTTPS service from the reviewed commit. Configure a separate Google client for that origin and supply only `STAGING_GOOGLE_CLIENT_ID` and `STAGING_TESTERS` (comma-separated consenting university accounts). Keep production credentials and shared environment groups off this service. Start it with one synchronous worker.
+
+```sh
+gunicorn --workers 1 --threads 1 --bind "0.0.0.0:$PORT" staging:app
+```
+
+Staging uses an empty in-memory database, a separate session cookie and a random session key. Restarting clears all records. Unlisted accounts cannot sign in. Guests cannot see test listings. Analytics and outbound mail are disabled. Staging refuses to start with inherited database, session or mail secrets. Test sign-in and a contact introduction first. Set `STAGING_MEETUPS=1` or `STAGING_ALERTS=1` to rehearse optional flows. Use synthetic listings and no real phone numbers. A real mail delivery check requires a separately authorized sender and recipients.
 
 ## Local checks
 
@@ -28,7 +40,7 @@ The default suite uses disposable SQLite databases. Two tests require PostgreSQL
 PATH="$(pg_config --bindir):$PATH" python tests/run_postgres.py
 ```
 
-This starts a private socket-only cluster, seeds synthetic legacy rows and compares their checksums after backup, restore and both SQL scripts. It exercises competing acceptances and simultaneous alert workers. It ignores inherited connection settings. No pre-existing database is used.
+This starts a private socket-only cluster, seeds synthetic legacy rows and compares their checksums after backup, restore and both SQL scripts. It also forces each migration to fail just before commit and checks that no partial tables remain. It tests incompatible schemas, competing acceptances and simultaneous alert workers. It ignores inherited connection settings. No pre-existing database is used.
 
 For browser checks, install Playwright and Chromium, then run the test with simulated sessions and mail. It starts a disposable Flask server on a random loopback port and blocks external sites. Only the test server uses HTTP so Chromium can exercise real form redirects locally.
 
@@ -41,6 +53,12 @@ python tests/browser_smoke.py
 ## Optional rollout
 
 Both features default to off. No automatic migrations run at application startup. The existing five tables are sufficient for email mode. Verify the deployed revision and environment first. Check that the deployment has a stable secret key before switching releases.
+
+Use the read-only schema check on a verified target through a privately configured PostgreSQL service. Run it on the restored copy first, then before rollout and after each selected migration. It inspects catalog metadata without selecting student records. Stop if it fails. A notice about a missing optional table means its corresponding feature must stay disabled.
+
+```sh
+psql -X -v ON_ERROR_STOP=1 -f scripts/preflight.sql
+```
 
 1. Run the PostgreSQL and browser checks. Record the current deployed revision. Create a private provider snapshot or encrypted database backup immediately before release. Restore it into an isolated instance and verify table counts and representative rows. Never commit a dump or point automated tests at the restored student database.
 2. Rehearse each selected SQL file in staging with a matching schema and synthetic records. Verify that the five existing tables and their data are unchanged. The scripts only create new tables and indexes, with a short lock timeout. They fail if their table already exists. If any step fails, stop and inspect the schema. Do not rerun the legacy migration history on a populated database.

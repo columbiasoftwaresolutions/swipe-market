@@ -11,7 +11,6 @@ from flask_migrate import Migrate
 from flask_sqlalchemy import SQLAlchemy
 from google.auth.transport.requests import Request
 from google.oauth2 import id_token
-from google_auth_oauthlib.flow import Flow
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import joinedload
 
@@ -24,6 +23,8 @@ from meetups import register_meetups
 app = Flask(__name__)
 app.config.update(
     SECRET_KEY=os.environ["SECRET_KEY"],
+    GOOGLE_CLIENT_ID=os.environ["GOOGLE_CLIENT_ID"],
+    MAX_CONTENT_LENGTH=128 * 1024,
     SQLALCHEMY_DATABASE_URI=os.environ["DATABASE_URL"],
     SQLALCHEMY_TRACK_MODIFICATIONS=False,
     SESSION_COOKIE_SECURE=True,
@@ -32,6 +33,10 @@ app.config.update(
     MEETUPS_ENABLED=os.getenv("MEETUPS_ENABLED") == "1",
     ALERTS_ENABLED=os.getenv("ALERTS_ENABLED") == "1",
 )
+if not app.secret_key.strip() or app.secret_key == "fallback-secret-key":
+    raise RuntimeError("Configure a private SECRET_KEY before starting Swipe Market.")
+if not app.config["GOOGLE_CLIENT_ID"].strip():
+    raise RuntimeError("A Google client ID is required.")
 app.jinja_env.globals.update(DINING_HALLS=DINING_HALLS, PAYMENT_METHODS=PAYMENT_METHODS,
                              listing_defaults=listing_defaults)
 db = SQLAlchemy(app)
@@ -43,12 +48,17 @@ ny_tz = pytz.timezone('America/New_York')
 def keep_account_private(response):
     if request.endpoint != "static":
         response.headers["Cache-Control"] = "private, no-store"
+    response.headers["X-Content-Type-Options"] = "nosniff"
+    response.headers["X-Frame-Options"] = "DENY"
+    response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+    if app.config.get("STAGING"):
+        response.headers["X-Robots-Tag"] = "noindex, nofollow"
     return response
 
 
 @app.before_request
 def check_origin():
-    if request.method == "POST" and request.headers.get("Sec-Fetch-Site") == "cross-site":
+    if request.method not in ("GET", "HEAD", "OPTIONS") and request.headers.get("Sec-Fetch-Site") == "cross-site":
         abort(403)
 
 
@@ -92,7 +102,8 @@ def is_authenticated_session():
     user_email = session.get('user_email')
     return bool(session.get('user_id') and user_email and
                 session.get('verified_email') == user_email and
-                validate_email_domain(user_email) and not is_uni_banned(extract_uni(user_email)))
+                validate_email_domain(user_email) and not is_uni_banned(extract_uni(user_email)) and
+                (not app.config.get("STAGING") or user_email.lower() in app.config["STAGING_TESTERS"]))
 
 
 def login_required(f):
@@ -185,6 +196,14 @@ class BlockedUser(db.Model):
 LISTINGS = {"seller": SellerListing, "buyer": BuyerListing}
 
 
+def deliver(message):
+    if app.config.get("STAGING"):
+        # Never contact the provider or log addresses, subjects or message bodies.
+        app.logger.info("Staging suppressed a notification")
+        return
+    send_message_raw(get_gmail_service(), message)
+
+
 def notify(email, subject, text):
     """Send to a single account. Notification text never becomes HTML markup."""
     lines = text.splitlines()
@@ -196,13 +215,37 @@ def notify(email, subject, text):
     body = "<p>" + "<br>".join(escape(line) for line in lines if line != link) + "</p>"
     body += f'<p><a href="{escape(link)}">Open Swipe Market</a></p>'
     message = create_message("trades@swipemarketcu.com", email, subject, body)
-    send_message_raw(get_gmail_service(), message)
+    deliver(message)
 
 
 Meetup = register_meetups(app, db, User, SellerListing, BuyerListing, BlockedUser,
                           is_authenticated_session, is_uni_banned, notify=notify)
 ListingAlert = register_alerts(app, db, User, SellerListing, BuyerListing, BlockedUser,
                                is_authenticated_session, is_uni_banned, Meetup, notify=notify)
+
+
+def check_tables():
+    """Verify that all columns used by enabled features are readable, without loading rows."""
+    tables = [User, SellerListing, BuyerListing, ContactRecord, BlockedUser]
+    if app.config["MEETUPS_ENABLED"]:
+        tables.append(Meetup)
+    if app.config["ALERTS_ENABLED"]:
+        tables.append(ListingAlert)
+    with db.engine.connect() as conn:
+        if conn.dialect.name == "postgresql":
+            conn.exec_driver_sql("SET TRANSACTION READ ONLY")
+            conn.exec_driver_sql("SET LOCAL statement_timeout = '3s'")
+        for model in tables:
+            conn.execute(model.__table__.select().limit(0)).close()
+
+
+@app.get("/readyz")
+def ready():
+    try:
+        check_tables()
+    except SQLAlchemyError:
+        return "unavailable", 503
+    return "ok", 200
 
 
 def available(listing, now):
@@ -252,12 +295,15 @@ def google_auth():
         idinfo = id_token.verify_oauth2_token(
             token,
             Request(),
-            os.environ['GOOGLE_CLIENT_ID']
+            app.config["GOOGLE_CLIENT_ID"]
         )
         # Ensure it's from a Columbia/Barnard account
         email = idinfo['email']
-        if not validate_email_domain(email) or idinfo.get('email_verified') is False:
+        if (not validate_email_domain(email) or idinfo.get("email_verified") is not True
+                or not isinstance(idinfo.get("sub"), str) or not idinfo["sub"].strip()):
             raise ValueError("Use a verified Columbia or Barnard email.")
+        if app.config.get("STAGING") and email.lower() not in app.config["STAGING_TESTERS"]:
+            return jsonify(success=False, error="This test site is invite only."), 403
         if is_uni_banned(extract_uni(email)):
             return jsonify(success=False, error="This account is unavailable."), 403
         session.clear()
@@ -286,50 +332,6 @@ def auth_status():
                    name=user.name if user else session.get("first_name", ""))
 
 
-CLIENT_CONFIG = {
-  "web": {
-    "client_id":     os.environ["GOOGLE_CLIENT_ID"],
-    "client_secret": os.environ["GOOGLE_CLIENT_SECRET"],
-    "auth_uri":      "https://accounts.google.com/o/oauth2/auth",
-    "token_uri":     "https://oauth2.googleapis.com/token"
-  }
-}
-   
-@app.route("/admin/authorize")
-def admin_authorize():
-    flow = Flow.from_client_config(
-        CLIENT_CONFIG,
-        scopes=["https://www.googleapis.com/auth/gmail.send"],
-        redirect_uri=url_for("admin_oauth2callback", _external=True)
-    )
-    auth_url, state = flow.authorization_url(
-    access_type="offline",
-    include_granted_scopes="true",
-    login_hint=os.environ["MAIL_USERNAME"],
-    prompt="select_account consent" 
-    )
-    session["oauth_state"] = state
-    return redirect(auth_url)
-
-@app.route("/admin/oauth2callback")
-def admin_oauth2callback():
-    flow = Flow.from_client_config(
-        CLIENT_CONFIG,
-        scopes=None,
-        state=session.pop("oauth_state")
-    )
-    flow.redirect_uri = url_for("admin_oauth2callback", _external=True)
-    flow.fetch_token(authorization_response=request.url)
-
-    # This is your NEW refresh token:
-    new_rt = flow.credentials.refresh_token
-    return (
-        "<h2>New Gmail Refresh Token</h2>"
-        f"<pre>{new_rt}</pre>"
-        "<p>Copy this into your GMAIL_REFRESH_TOKEN and restart your app.</p>"
-    )
-
-
 @app.route('/')
 def index():
     now = datetime.now(ny_tz)
@@ -338,6 +340,8 @@ def index():
     meetups = app.config['MEETUPS_ENABLED']
 
     def visible(model):
+        if app.config.get("STAGING") and not email:
+            return []
         # Keep history intact. Browsing never writes formatted dates or expires rows.
         rows = (model.query.options(joinedload(model.user))
                 .filter(model.is_active.is_(True), model.date >= now.date().isoformat())
@@ -349,7 +353,8 @@ def index():
     return render_template('index.html', seller_listings=visible(SellerListing),
                            buyer_listings=visible(BuyerListing), current_user_email=email,
                            meetups_enabled=meetups, alerts_enabled=app.config['ALERTS_ENABLED'],
-                           completed_counts=Meetup.completed_counts() if meetups else {})
+                           completed_counts=Meetup.completed_counts() if meetups and (
+                               email or not app.config.get("STAGING")) else {})
 
 
 @app.route('/edit_listing/<int:listing_id>', methods=['GET', 'POST'])
@@ -430,14 +435,15 @@ def send_connection_email():
         message = create_message("trades@swipemarketcu.com", recipients,
                                  "[Swipe Market] Meal swipe introduction", body,
                                  reply_to=recipients)
-        send_message_raw(get_gmail_service(), message)
+        deliver(message)
     except Exception:
         db.session.rollback()
         flash("Could not confirm the email. Check your inbox before trying again.", "error")
     else:
         try:
             db.session.commit()
-            flash("Introduction sent. Check your inbox.", "success")
+            flash("Test introduction recorded. No email was sent." if app.config.get("STAGING")
+                  else "Introduction sent. Check your inbox.", "success")
         except SQLAlchemyError:
             db.session.rollback()
             flash("Email sent, but we could not save its status. Check your inbox.", "error")
@@ -662,43 +668,6 @@ def get_blocked_users():
         "success": True,
         "blocked_users": blocked_unis
     })
-
-"""@app.after_request
-def set_security_headers(response):
-    csp = (
-        "default-src 'self'; "
-        "script-src 'self' https://accounts.google.com https://www.googletagmanager.com; "
-        "style-src 'self' https://fonts.googleapis.com; "
-        "font-src 'self' https://fonts.gstatic.com; "
-        "img-src 'self' data:; "
-        "connect-src 'self';"
-    )
-    response.headers['Content-Security-Policy'] = csp
-    response.headers['Strict-Transport-Security'] = 'max-age=31536000; includeSubDomains; preload'
-    response.headers['X-Frame-Options'] = 'SAMEORIGIN'
-    response.headers['X-Content-Type-Options'] = 'nosniff'
-    response.headers['Referrer-Policy'] = 'strict-origin-when-cross-origin'
-    response.headers['Permissions-Policy'] = 'geolocation=(), microphone=()'
-    return response"""
-
-@app.route('/api/check_banned_uni', methods=['POST'])
-def check_banned_uni():
-    try:
-        data = request.get_json()
-        uni = data.get('uni', '').lower()
-        
-        if not uni:
-            return jsonify({"banned": False})
-        
-        # Get banned UNIs from environment variable
-        banned_unis_str = os.environ.get('BANNED_UNIS', '')
-        banned_unis = [u.strip().lower() for u in banned_unis_str.split(',')] if banned_unis_str else []
-        
-        is_banned = uni in banned_unis
-        
-        return jsonify({"banned": is_banned})
-    except Exception as e:
-        return jsonify({"banned": False, "error": str(e)})
 
 @app.route('/api/get_profile', methods=['GET'])
 @login_required
