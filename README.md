@@ -30,7 +30,7 @@ PATH="$(pg_config --bindir):$PATH" python tests/run_postgres.py
 
 This starts a private socket-only cluster, seeds synthetic legacy rows and compares their checksums after backup, restore and both SQL scripts. It exercises competing acceptances and simultaneous alert workers. It ignores inherited connection settings. No pre-existing database is used.
 
-For browser checks, install Playwright and Chromium, then run the test with simulated sessions and mail. It routes requests to a Flask test client and blocks external sites.
+For browser checks, install Playwright and Chromium, then run the test with simulated sessions and mail. It starts a disposable Flask server on a random loopback port and blocks external sites. Only the test server uses HTTP so Chromium can exercise real form redirects locally.
 
 ```sh
 python -m pip install playwright
