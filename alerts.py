@@ -128,6 +128,8 @@ def register_alerts(app, db, User, SellerListing, BuyerListing, BlockedUser,
             model.id > alert.after_id, model.is_active.is_(True), model.user_id != me.id,
             model.date >= now.date().isoformat()).order_by(model.id)
         for item in candidates:
+            if item.price and not app.config.get("MEETUPS_ENABLED"):
+                continue
             if not item.user or uni(item.user) in excluded or is_uni_banned(uni(item.user)):
                 continue
             if not matches(alert, item, now):

@@ -229,6 +229,8 @@ def check_tables():
     tables = [User, SellerListing, BuyerListing, ContactRecord, BlockedUser]
     if app.config["MEETUPS_ENABLED"]:
         tables.append(Meetup)
+        if app.config.get("STAGING"):
+            tables.append(app.extensions["demo_hold"])
     if app.config["ALERTS_ENABLED"]:
         tables.append(ListingAlert)
     with db.engine.connect() as conn:
@@ -370,6 +372,10 @@ def edit_listing(listing_id):
         return form()
     try:
         values = parse_listing(request.form, datetime.now(ny_tz), kind)
+        if values["price"] and app.config.get("STAGING"):
+            values["payment_methods"] = "Any"
+        if values["price"] and not app.config["MEETUPS_ENABLED"]:
+            raise ValueError("Paid swipes require in-person meetups. Your listing hasn’t changed.")
     except ValueError as error:
         flash(str(error), "error")
         return form(), 400
@@ -414,18 +420,20 @@ def send_connection_email():
     uni = extract_uni(owner.email)
     if not uni or uni == extract_uni(sender.email) or is_uni_banned(uni) or uni in blocked_unis(sender.email):
         abort(403)
+    # Do not let the email-only endpoint bypass the paid meetup flow. The
+    # locked listing is authoritative, including for stale tabs and edited prices.
+    if listing.price != 0:
+        abort(409, "Paid swipes require in-person meetups.")
     contact = dict(listing_id=key, listing_type=kind, user_email=sender.email)
     if ContactRecord.query.filter_by(**contact).first():
         flash("Already introduced. Check your inbox.", "success")
         return redirect(url_for("index", type=kind))
 
-    price = f"${listing.price:.2f}" if listing.price else "Free"
-    if listing.price:
-        price += " · " + escape(listing.payment_methods)
     buyer, seller = (sender, owner) if kind == "seller" else (owner, sender)
     body = (f"<p>{escape(buyer.name)} needs a swipe and {escape(seller.name)} can offer one.</p>"
             f"<p>{escape(listing.dining_hall)} · {escape(listing.date)} · "
-            f"{escape(listing.start_time)}–{escape(listing.end_time)} Eastern · {price}</p>"
+            f"{escape(listing.start_time)}–{escape(listing.end_time)} Eastern · Free</p>"
+            "<p>This swipe is free. Don’t send money or accept a request for a deposit.</p>"
             "<p>Reply to agree on the exact time and dining hall entrance. "
             "Once you agree, please remove the listing if no more swipes are available.</p>")
     recipients = ",".join([buyer.email, seller.email])
@@ -706,6 +714,10 @@ def submit_listing():
     now = datetime.now(ny_tz)
     try:
         values = parse_listing(request.form, now, kind)
+        if values["price"] and app.config.get("STAGING"):
+            values["payment_methods"] = "Any"
+        if values["price"] and not app.config["MEETUPS_ENABLED"]:
+            raise ValueError("Paid swipes require in-person meetups. Only free swipes are available right now.")
         weeks = request.form.getlist("weeks") or ["1"]
         if len(weeks) != 1 or weeks[0] not in ("1", "2", "3", "4"):
             raise ValueError("Choose between one and four weeks.")

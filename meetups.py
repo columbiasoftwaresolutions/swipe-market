@@ -9,12 +9,14 @@ from sqlalchemy import and_, func, or_, select, text
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 from sqlalchemy.orm import selectinload
 
+import demo_holds
 from listing_forms import DINING_HALLS, PAYMENT_METHODS, local_datetime, validate_window
 
 
 NY = pytz.timezone("America/New_York")
 GRACE = timedelta(minutes=30)
 EARLY = timedelta(minutes=15)
+REPORT_WINDOW = timedelta(hours=24)
 RESERVED = "status IN ('accepted', 'completed')"
 PENDING = "status = 'pending'"
 
@@ -28,7 +30,7 @@ def valid_id(value):
     return type(value) is int and 0 < value <= 2147483647
 
 
-def matches(listing, hall, payment, date, clock, price):
+def matches(listing, hall, payment, date, clock, price, sandbox=False):
     try:
         validate_window(listing.date, listing.start_time, listing.end_time,
                         g.now.replace(tzinfo=timezone.utc))
@@ -41,7 +43,7 @@ def matches(listing, hall, payment, date, clock, price):
         and hall in DINING_HALLS and hall != "Any" and ("Any" in halls or hall in halls)
         and type(price) in (int, float) and price == listing.price and isfinite(price)
         and price >= 0
-        and (payment == "None" if price == 0 else (
+        and (payment == "None" if price == 0 else payment == demo_holds.METHOD if sandbox else (
             payment in PAYMENT_METHODS and payment != "Any"
             and ("Any" in methods or payment in methods)
         ))
@@ -52,6 +54,9 @@ def register_meetups(app, db, User, SellerListing, BuyerListing, BlockedUser,
                      is_authenticated_session, is_uni_banned, notify=None):
     api = Blueprint("meetups", __name__, url_prefix="/api/meetups")
     models = {"seller": SellerListing, "buyer": BuyerListing}
+
+    def sandbox():
+        return app.extensions["demo_hold"] if app.config.get("STAGING") else None
 
     class Meetup(db.Model):
         __tablename__ = "swipe_meetup"
@@ -71,12 +76,18 @@ def register_meetups(app, db, User, SellerListing, BuyerListing, BlockedUser,
         requester_arrived = db.Column(db.Boolean, nullable=False, default=False)
         owner_completed = db.Column(db.Boolean, nullable=False, default=False)
         requester_completed = db.Column(db.Boolean, nullable=False, default=False)
+        owner_issue = db.Column(db.String(16))
+        requester_issue = db.Column(db.String(16))
 
         __table_args__ = (
             db.CheckConstraint("owner_id <> requester_id"),
             db.CheckConstraint("listing_type IN ('seller', 'buyer')"),
             db.CheckConstraint("price >= 0"),
             db.CheckConstraint("status IN ('pending','accepted','completed','declined','canceled','expired')"),
+            db.CheckConstraint("owner_issue IN ('no_show','no_payment','no_swipe','advance_payment','no_exchange')"),
+            db.CheckConstraint("requester_issue IN ('no_show','no_payment','no_swipe','advance_payment','no_exchange')"),
+            db.CheckConstraint("(owner_issue IS NULL AND requester_issue IS NULL) OR "
+                               "(price > 0 AND status = 'accepted')"),
             db.Index("swipe_meetup_reservation", "listing_type", "listing_id", unique=True,
                      postgresql_where=text(RESERVED), sqlite_where=text(RESERVED)),
             db.Index("swipe_meetup_request", "listing_type", "listing_id", "requester_id",
@@ -87,6 +98,7 @@ def register_meetups(app, db, User, SellerListing, BuyerListing, BlockedUser,
         def reserved(cls):
             return cls.query.filter(or_(
                 cls.status == "completed",
+                cls.owner_issue.isnot(None), cls.requester_issue.isnot(None),
                 and_(cls.status == "accepted", cls.at_utc >= utc_minute() - GRACE),
             ))
 
@@ -125,9 +137,14 @@ def register_meetups(app, db, User, SellerListing, BuyerListing, BlockedUser,
             for kind, key in sorted(keys):
                 listing = lock_listing(kind, key)
                 for row in affected.filter_by(listing_type=kind, listing_id=key).with_for_update():
+                    if delivery():
+                        delivery().cancel_for(row)
                     row.cancel(listing)
 
         def cancel(self, listing):
+            # Blocking hides both parties, but must not erase an unresolved report.
+            if self.locked:
+                return
             # Only restore a reservation that has not been consumed. On rollback
             # to the original app, closed/reserved listings remain safely hidden.
             now = utc_minute()
@@ -155,20 +172,60 @@ def register_meetups(app, db, User, SellerListing, BuyerListing, BlockedUser,
         def other(self):
             return self.requester if self.owner_id == g.me.id else self.owner
 
-        def serialize(self):
+        @property
+        def both_here(self):
+            return self.owner_arrived and self.requester_arrived
+
+        @property
+        def flagged(self):
+            return self.owner_issue is not None or self.requester_issue is not None
+
+        @property
+        def locked(self):
+            # Once either student checks in, the other must not be able to
+            # erase their reporting window by blocking them or canceling.
+            return self.flagged or (self.price > 0 and (self.owner_arrived or self.requester_arrived))
+
+        def my_issue(self):
+            return self.owner_issue if self.owner_id == g.me.id else self.requester_issue
+
+        def can_report(self):
+            # Expiry is computed on read. Only an accepted reservation, not a
+            # pending proposal that timed out, is eligible for a late report.
+            if not (self.price > 0 and self.status == "accepted" and self.my_issue() is None
+                    and self.at_utc >= g.now - REPORT_WINDOW):
+                return False
+            return not sandbox() or sandbox().describe(self, g.now)["state"] in ("held", "disputed")
+
+        def report_only(self):
+            return (self.locked and self.status == "accepted" and self.at_utc >= g.now - REPORT_WINDOW
+                    and self.other() is not None and self.other().email.split("@")[0].lower() in (g.blocked or ()))
+
+        def serialize(self, report_only=False):
             dt, state = self.local(), self.state()
             mine = self.owner_id == g.me.id
-            return dict(
+            active = state == "accepted" and not self.flagged and not report_only
+            can_report = self.can_report()
+            hold = sandbox().describe(self, g.now) if sandbox() else None
+            data = dict(
                 id=self.id, listing_id=self.listing_id, listing_type=self.listing_type,
                 date=dt.strftime("%Y-%m-%d"), time=dt.strftime("%H:%M"),
                 price=self.price, hall=self.hall, payment=self.payment, status=state,
-                is_owner=mine, can_check_in=state == "accepted" and g.now >= self.at_utc - EARLY,
-                arrived=self.owner_arrived if mine else self.requester_arrived,
-                other_arrived=self.requester_arrived if mine else self.owner_arrived,
-                completed=self.owner_completed if mine else self.requester_completed,
-                other_completed=self.requester_completed if mine else self.owner_completed,
-                contact_email=self.other().email if state == "accepted" else None,
+                is_owner=mine, can_check_in=active and g.now >= self.at_utc - EARLY,
+                contact_email=self.other().email if active and (self.price == 0 or (self.both_here and not hold)) else None,
+                flagged=self.flagged, my_issue=self.my_issue(), can_report=can_report,
+                can_report_no_show=can_report and g.now >= self.at_utc, report_only=report_only,
             )
+            if hold:
+                data.update(hold=hold, flagged=self.flagged or hold["state"] == "disputed")
+            if not report_only:
+                data.update(
+                    arrived=self.owner_arrived if mine else self.requester_arrived,
+                    other_arrived=self.requester_arrived if mine else self.owner_arrived,
+                    completed=self.owner_completed if mine else self.requester_completed,
+                    other_completed=self.requester_completed if mine else self.owner_completed,
+                )
+            return data
 
     def fail(message="This meetup is no longer available.", code=409):
         db.session.rollback()
@@ -212,16 +269,92 @@ def register_meetups(app, db, User, SellerListing, BuyerListing, BlockedUser,
     def own():
         return Meetup.query.filter(or_(Meetup.owner_id == g.me.id, Meetup.requester_id == g.me.id))
 
+    def delivery():
+        if sandbox() and app.config.get("STAGING_DELIVERY"):
+            return app.extensions.get("test_delivery")
+
+    def after_commit(row):
+        # Delivery is best effort. Never return a failed reservation response
+        # after commit, or put addresses, failure bodies or reasons in logs.
+        if not delivery():
+            return
+        try:
+            first, second = [u.email.split("@")[0].lower() for u in (row.owner, row.requester)]
+            if is_uni_banned(first) or is_uni_banned(second) or BlockedUser.query.filter(or_(
+                and_(BlockedUser.blocker_uni == first, BlockedUser.blocked_uni == second),
+                and_(BlockedUser.blocker_uni == second, BlockedUser.blocked_uni == first),
+            )).first():
+                return
+            for user in (row.owner, row.requester):
+                if user.email.lower() in app.config["STAGING_TESTERS"]:
+                    delivery().send(row, user, utc_minute(), sandbox().describe)
+        except Exception:
+            app.logger.warning("Test delivery unavailable")
+
+    @api.post("/delivery")
+    def preferences():
+        if not delivery():
+            return fail("Test delivery is disabled.", 404)
+        result = delivery().update(g.me.email.lower(), request.get_json(), utc_minute())
+        if result is None:
+            return fail("Check your test delivery settings.", 400)
+        return jsonify(success=True, delivery=result)
+
+    def deadline(row):
+        # The entire minute at +30 is still inside the check-in window.
+        return row.at_utc + GRACE + timedelta(minutes=1)
+
+    @api.post("/delivery/check")
+    def check_deadlines():
+        # No sends on GET. Only an opted-in participant with a recent timeout
+        # can collect their own missed check-in or missing confirmation notice.
+        if not delivery() or request.get_json() or not delivery().preferences(g.me.email.lower()):
+            return fail("Test delivery unavailable.", 403)
+        now = utc_minute()
+        rows = own().filter(Meetup.status == "accepted", Meetup.price > 0,
+                            Meetup.at_utc >= now - GRACE - timedelta(hours=1),
+                            Meetup.at_utc < now - GRACE).order_by(Meetup.id.desc()).limit(30)
+        for row in rows:
+            if allowed(row.other()) and any(delivery().pending(row, g.me, now, sandbox().describe, deadline(row))):
+                delivery().send(row, g.me, now, sandbox().describe, deadline(row))
+                break
+        return jsonify(success=True)
+
     @api.get("")
     def inbox():
         g.now = utc_minute()
         query = own().options(selectinload(Meetup.owner), selectinload(Meetup.requester))
         # Keep every upcoming action visible. Limit the rest of the history.
+        # The history cap must not hide a report action or frozen balance.
         active = or_(and_(Meetup.status == "pending", Meetup.at_utc >= g.now),
-                     and_(Meetup.status == "accepted", Meetup.at_utc >= g.now - GRACE))
+                     and_(Meetup.status == "accepted", or_(
+                         Meetup.at_utc >= g.now - GRACE,
+                         and_(Meetup.price > 0, or_(
+                             Meetup.at_utc >= g.now - REPORT_WINDOW,
+                             Meetup.owner_issue.isnot(None), Meetup.requester_issue.isnot(None),
+                             and_(Meetup.owner_arrived, Meetup.requester_arrived),
+                         )),
+                     )))
         rows = query.filter(active).order_by(Meetup.at_utc, Meetup.id).all()
         rows.extend(query.filter(~active).order_by(Meetup.id.desc()).limit(30).all())
-        return jsonify(success=True, meetups=[r.serialize() for r in rows if allowed(r.other())])
+        meetups, visible = [], []
+        for row in rows:
+            if allowed(row.other()):
+                meetups.append(row.serialize())
+                visible.append(row)
+            elif row.report_only():
+                meetups.append(row.serialize(report_only=True))
+        if sandbox():
+            from demo_messages import messages_for
+            extra = {}
+            if delivery() and (settings := delivery().preferences(g.me.email.lower())):
+                extra["delivery"] = settings
+                extra["delivery_due"] = any(
+                    any(delivery().pending(row, g.me, g.now, sandbox().describe, deadline(row))) for row in visible
+                )
+            return jsonify(success=True, meetups=meetups, wallet=sandbox().wallet(g.me.id, g.now), **extra,
+                           messages=messages_for(visible, g.me.id, g.now, sandbox().describe))
+        return jsonify(success=True, meetups=meetups)
 
     def lock_listing(kind, key):
         # Always take this lock BEFORE the meetup lock. Edits/deletes follow
@@ -232,6 +365,9 @@ def register_meetups(app, db, User, SellerListing, BuyerListing, BlockedUser,
         db.session.flush()
         data, recipient = row.serialize(), row.other().email
         db.session.commit()
+        if sandbox():
+            after_commit(row)
+            return jsonify(success=True, meetup=data)
         # Delivery failure never rolls back a reservation or invites a retry
         # of a successful action. No contact details go into the notification.
         callback = app.config.get("MEETUP_NOTIFY", notify)
@@ -262,8 +398,20 @@ def register_meetups(app, db, User, SellerListing, BuyerListing, BlockedUser,
         g.now = utc_minute()
         if not listing or not listing.is_active or not allowed(listing.user) or at < g.now:
             return fail()
-        if not matches(listing, hall, payment, date, clock, price):
+        if not matches(listing, hall, payment, date, clock, price, sandbox()):
             return fail("Check the hall, time, price and payment against this listing.", 400)
+        if sandbox() and price:
+            try:
+                amount = demo_holds.cents(price)
+            except ValueError:
+                return fail("Choose a whole number of test cents.", 400)
+            if kind == "seller":
+                if not demo_holds.consented(args, price):
+                    return fail("Authorize the listed amount in test credit.", 400)
+                if sandbox().wallet(g.me.id, g.now)["available_cents"] < amount:
+                    return fail("You don’t have enough available test credit.")
+            elif "authorize_cents" in args:
+                return fail("Only the buyer can authorize test credit.", 400)
         if Meetup.is_reserved(kind, key):
             return fail()
         # Clear stale partial-index entries only on a new write to this key.
@@ -288,11 +436,39 @@ def register_meetups(app, db, User, SellerListing, BuyerListing, BlockedUser,
         listing = lock_listing(*key)
         row = own().filter_by(id=meeting_id).with_for_update().populate_existing().first()
         g.now = utc_minute()
-        if not row or not listing or listing.user_id != row.owner_id or not allowed(row.other()):
+        if not row or not listing or listing.user_id != row.owner_id:
+            return fail()
+        blocked = not allowed(row.other())
+        if blocked and (action != "report" or not row.report_only()):
             return fail()
         state = row.state()
         owner = row.owner_id == g.me.id
+        if action == "report":
+            if not row.can_report():
+                return fail("A report is no longer available for this meetup.")
+            data = request.get_json()
+            reason = data.get("reason")
+            buyer = owner == (row.listing_type == "buyer")
+            reasons = ("no_show", "no_exchange") + (("no_swipe", "advance_payment") if buyer else ("no_payment",))
+            if set(data) != {"reason"} or reason not in reasons:
+                return fail("Choose a listed reason for your side of the exchange.", 400)
+            if reason == "no_show" and g.now < row.at_utc:
+                return fail("Wait until the scheduled time to report a no-show.")
+            if owner:
+                row.owner_issue = reason
+            else:
+                row.requester_issue = reason
+            listing.is_active = False
+            # Testers get only a neutral hold status. No report details leave the inbox.
+            result = row.serialize(report_only=blocked)
+            db.session.commit()
+            after_commit(row)
+            return jsonify(success=True, meetup=result)
+        if row.flagged:
+            return fail("This meetup is locked because a problem was reported.")
         if action == "cancel" and (state == "accepted" or (state == "pending" and not owner)):
+            if row.locked:
+                return fail("Check-in has started. Report a problem if the exchange did not happen.")
             row.cancel(listing)
             return save(row, "Meetup canceled")
         if state == "pending" and owner:
@@ -302,9 +478,18 @@ def register_meetups(app, db, User, SellerListing, BuyerListing, BlockedUser,
             if action == "accept":
                 dt = row.local()
                 if not listing.is_active or Meetup.is_reserved(*key) or not matches(
-                    listing, row.hall, row.payment, dt.strftime("%Y-%m-%d"), dt.strftime("%H:%M"), row.price
+                    listing, row.hall, row.payment, dt.strftime("%Y-%m-%d"), dt.strftime("%H:%M"), row.price,
+                    sandbox()
                 ):
                     return fail()
+                if sandbox() and row.price:
+                    data = request.get_json()
+                    if row.listing_type == "buyer" and not demo_holds.consented(data, row.price):
+                        return fail("Authorize the listed amount in test credit.", 400)
+                    if row.listing_type == "seller" and "authorize_cents" in data:
+                        return fail("Only the buyer can authorize test credit.", 400)
+                    if not sandbox().reserve(row, g.now):
+                        return fail("This meetup needs more available test credit.")
                 listing.is_active = False
                 row.status = "accepted"
                 db.session.flush()
@@ -313,6 +498,8 @@ def register_meetups(app, db, User, SellerListing, BuyerListing, BlockedUser,
         if state == "accepted" and action in ("arrive", "complete"):
             if g.now < row.at_utc - EARLY:
                 return fail("Check in starting 15 minutes before your meetup.")
+            if action == "complete" and row.price > 0 and not row.both_here:
+                return fail("Both students must check in before confirming this paid swipe.")
             field = ("owner_" if owner else "requester_") + ("arrived" if action == "arrive" else "completed")
             if getattr(row, field):
                 return fail("Already confirmed.")
@@ -322,6 +509,41 @@ def register_meetups(app, db, User, SellerListing, BuyerListing, BlockedUser,
                 return save(row, "Swipe completed")
             return save(row, "Your match has arrived" if action == "arrive" else "Your match confirmed the swipe")
         return fail()
+
+    def reviewer():
+        return sandbox() and g.me.email.lower() == app.config.get("STAGING_REVIEWER")
+
+    @api.get("/review")
+    def cases():
+        if not reviewer():
+            return fail("Review unavailable.", 403)
+        now, result = utc_minute(), []
+        for row in Meetup.query.filter(Meetup.status == "accepted", Meetup.price > 0,
+                                       Meetup.owner_id != g.me.id, Meetup.requester_id != g.me.id):
+            hold = sandbox().describe(row, now)
+            if hold["state"] == "disputed":
+                result.append(dict(id=row.id, amount_cents=hold["amount_cents"], reason=hold["reason"]))
+        return jsonify(success=True, cases=result)
+
+    @api.post("/<int:meeting_id>/review")
+    def review(meeting_id):
+        if not reviewer():
+            return fail("Review unavailable.", 403)
+        data = request.get_json()
+        if set(data) != {"decision"} or data["decision"] not in ("refund", "release"):
+            return fail("Choose refund or release.", 400)
+        row = db.session.get(Meetup, meeting_id) if valid_id(meeting_id) else None
+        if not row or g.me.id in (row.owner_id, row.requester_id):
+            return fail("Review unavailable.", 403)
+        now = utc_minute()
+        if not row.price or sandbox().describe(row, now)["state"] != "disputed":
+            return fail("This test hold is not awaiting review.")
+        row.test_hold.decision = data["decision"]
+        row.test_hold.reviewer_id = g.me.id
+        result = sandbox().describe(row, now)
+        db.session.commit()
+        after_commit(row)
+        return jsonify(success=True, hold=result)
 
     app.register_blueprint(api)
     return Meetup
