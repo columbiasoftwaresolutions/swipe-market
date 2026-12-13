@@ -34,7 +34,7 @@ ENV = {
     "STAGING_DELIVERY_RECIPIENTS": json.dumps({STUDENT: NUMBER, SECOND: None}),
     **SMS, **GMAIL,
 }
-MSG = {"subject": "[Test] Meetup accepted", "sms": "[Test] $7.05 test credit held.",
+MSG = {"subject": "[Test] Meetup accepted", "sms": "[Test] $7.05 in person.",
        "email": "[Test] Meetup accepted. This is a simulation.", "id": "1-meetup-accepted"}
 
 
@@ -155,7 +155,7 @@ class StagingTransportTests(unittest.TestCase):
         })
 
     def test_gmail_uses_staging_credentials_and_private_html(self):
-        msg = dict(MSG, to=STUDENT, phone=NUMBER, email="[Test] <b>Simulation</b> & test credit.")
+        msg = dict(MSG, to=STUDENT, phone=NUMBER, email="[Test] <b>Simulation</b> & meetup details.")
         self.assertTrue(self.transport.send(SECOND.upper(), "email", msg))
         self.gmail.assert_called_once_with(client_id=GMAIL["STAGING_GMAIL_CLIENT_ID"],
                                            client_secret=GMAIL["STAGING_GMAIL_CLIENT_SECRET"],
@@ -173,11 +173,26 @@ class StagingTransportTests(unittest.TestCase):
         self.assertIn(MSG["subject"], mail["Subject"])
         self.assertEqual(mail.get_content_type(), "text/html")
         body = mail.get_content()
-        self.assertIn("&lt;b&gt;Simulation&lt;/b&gt; &amp; test credit.", body)
+        self.assertIn("&lt;b&gt;Simulation&lt;/b&gt; &amp; meetup details.", body)
         self.assertNotIn("<b>Simulation", body)
         self.assertIn("My meetups", body)
         self.assertNotIn(NUMBER, body)
         self.assertNotIn(STUDENT, body)
+
+    def test_reply_drafts_target_only_the_dedicated_inbox(self):
+        self.transport.reply_to = "replies+test@example.org"
+        message = dict(MSG, commands={"email": ["SHARE EMAIL AG342SET", "HERE FAKE\nCc: other@example.org"],
+                                      "sms": ["HERE 3456JHHJ"]})
+        self.assertTrue(self.transport.send(STUDENT, "email", message))
+        raw = self.outbox.call_args.kwargs["body"]["raw"]
+        mail = message_from_bytes(base64.urlsafe_b64decode(raw), policy=policy.default)
+        self.assertEqual(mail["Reply-To"], self.transport.reply_to)
+        self.assertEqual(mail["To"], STUDENT)
+        html = mail.get_content()
+        self.assertIn("mailto:replies%2Btest@example.org?subject=Swipe%20Market&amp;body=SHARE%20EMAIL%20AG342SET", html)
+        self.assertNotIn("3456JHHJ", html)
+        self.assertNotIn("other@example.org", html)
+        self.assertNotIn("https:", html)
 
     def test_gmail_failures_and_missing_message_id_never_retry(self):
         execute = self.outbox.return_value.execute

@@ -27,7 +27,7 @@ class Element {
   focus() { this.focused = true; }
   scrollIntoView() {}
   find(label) {
-    if (this.textContent === label) return this;
+    if (this.textContent === label || this['aria-label'] === label) return this;
     for (const child of this.children) {
       const match = child.find?.(label);
       if (match) return match;
@@ -52,7 +52,7 @@ async function fixture(sandbox = false) {
   const button = type => ({closest: () => card, dataset: {listingId: '31', listingType: type}});
   const state = {time: '2026-12-13T23:59:30Z', meetups: [], writes: [], fields, get,
     card: card.dataset, dialog: get('#meetup-dialog'),
-    wallet: sandbox ? {available_cents: 2500, held_cents: 0, earned_cents: 0} : null, messages: [],
+    messages: sandbox ? [] : undefined,
     submit: () => form.submit({preventDefault() {}}),
     find: label => get('#mu-active').find(label)};
   class Clock extends Intl.DateTimeFormat {
@@ -70,7 +70,7 @@ async function fixture(sandbox = false) {
         const snapshot = state.meetups;
         if (state.waitRead) await state.waitRead;
         if (state.signedOut) return {ok: false, status: 401};
-        return {ok: true, json: () => ({success: true, meetups: snapshot, wallet: state.wallet,
+        return {ok: true, json: () => ({success: true, meetups: snapshot,
           messages: state.messages, delivery: state.delivery, delivery_due: state.deliveryDue})};
       }
       const body = JSON.parse(options.body);
@@ -84,6 +84,9 @@ async function fixture(sandbox = false) {
       if (url === '/api/meetups/delivery/check') {
         if (state.checkFailure) throw new Error('offline');
         return {ok: true};
+      }
+      if (url === '/api/meetups/reply') {
+        return {ok: true, json: () => ({success: true, ...state.reply})};
       }
       const meetup = state.result || {...body, id: 77, status: 'pending', is_owner: false};
       state.meetups = [meetup];
@@ -119,53 +122,64 @@ test('the NYC evening date and selected filters survive one submission despite t
 
 function demoMeeting(values) {
   return {id: 88, listing_type: 'seller', listing_id: 31, date: '2026-12-13', hall: 'Ferris',
-    price: 9.5, payment: 'Test hold', time: '19:10', is_owner: false, status: 'accepted',
-    hold: {amount_cents: 950, state: 'held'}, can_report: true, can_check_in: true, ...values};
+    price: 9.5, payment: 'Venmo', time: '19:10', is_owner: false, status: 'accepted',
+    can_report: true, can_check_in: true, ...values};
 }
 
-test('only the buyer authorizes exact test cents, for either listing direction', async () => {
+test('paid proposals use a listed in-person method in both listing directions', async () => {
   for (const listing_type of ['seller', 'buyer']) {
     const ui = await fixture(true);
-    const buyer = listing_type === 'seller';
-    ui.card.payment = undefined;
+    const payment = listing_type === 'buyer' ? 'Cash' : 'Venmo';
+    ui.card.payment = payment;
     ui.open(listing_type);
-    assert.equal(ui.get('#mu-pay').hidden, true);
-    assert.equal(ui.fields.payment.disabled, true);
-    assert.equal(ui.get('#mu-propose').textContent, buyer ? 'Propose & authorize $9.50' : 'Propose meetup');
-    assert.match(ui.get('#mu-terms').textContent, /Test money only/);
-    ui.result = demoMeeting({status: 'pending', listing_type, hold: {amount_cents: 950, state: 'pending'}});
+    assert.equal(ui.get('#mu-pay').hidden, false);
+    assert.equal(ui.fields.payment.disabled, false);
+    assert.equal(ui.fields.payment.value, payment);
+    assert.match(ui.get('#mu-terms').textContent, /Never pay in advance/);
+    assert.match(ui.get('#mu-terms').textContent, /choose whether to share/);
+    ui.result = demoMeeting({status: 'pending', listing_type, payment});
     ui.submit();
     await flush();
-    const request = ui.writes[0].body;
-    assert.equal(request.payment, 'Test hold');
-    assert.equal(request.authorize_cents, buyer ? 950 : undefined);
+    assert.deepEqual(ui.writes[0].body, {listing_id: 31, listing_type,
+      payment, price: 9.5, date: '2026-12-13', time: '19:10', hall: 'Ferris'});
     ui.meetups = [{...ui.result, is_owner: true}];
     await ui.poll();
-    ui.result = demoMeeting({listing_type, is_owner: true});
-    await ui.find(buyer ? 'Accept' : 'Accept & hold $9.50').onclick();
+    ui.result = demoMeeting({listing_type, is_owner: true, payment});
+    await ui.find('Accept').onclick();
     await flush();
-    assert.deepEqual(ui.writes[1], {url: '/api/meetups/88/accept', body: buyer ? {} : {authorize_cents: 950}});
-    assert(ui.find(buyer ? '$9.50 held in the buyer’s test wallet.' : '$9.50 held in your test wallet.'));
+    assert.deepEqual(ui.writes[1], {url: '/api/meetups/88/accept', body: {}});
+    assert(ui.find((listing_type === 'buyer' ? 'Get swiped in' : 'Swipe them in') + ' · $9.50 · ' + payment + ' in person'));
     assert(!ui.find('Mark complete'));
+    ui.result = {...ui.result, arrived: true};
     await ui.find('I’m here').onclick();
+    await flush();
     assert.deepEqual(ui.writes[2].body, {});
+    assert(!ui.find('Mark complete'));
+    assert(!ui.find('Cancel meetup'));
   }
 });
 
-test('changing from a paid proposal to a free one removes test authorization', async () => {
+test('an unavailable payment choice blocks paid proposals, while free proposals ignore it', async () => {
   const ui = await fixture(true);
   ui.open();
   ui.dialog.close();
+  for (const value of [undefined, '', 'None', 'not a method']) {
+    ui.card.payment = value;
+    ui.open();
+    assert(!ui.dialog.open);
+    assert(!ui.writes.length);
+  }
   ui.card.price = '0';
   ui.open();
-  assert.equal(ui.get('#mu-propose').textContent, 'Propose meetup');
+  assert(ui.dialog.open);
+  assert(ui.get('#mu-pay').hidden && ui.fields.payment.disabled);
   ui.submit();
   await flush();
-  assert.equal(ui.writes[0].body.payment, 'None');
-  assert(!('authorize_cents' in ui.writes[0].body));
+  assert.deepEqual(ui.writes[0].body, {listing_id: 31, listing_type: 'seller',
+    payment: 'None', price: 0, date: '2026-12-13', time: '19:10', hall: 'Ferris'});
 });
 
-test('test contacts stay hidden and neither participant is prompted to pay out of pocket', async () => {
+test('staging requires payment and entry confirmation from both students without automatic contact sharing', async () => {
   for (const buyer of [true, false]) {
     const ui = await fixture(true);
     const m = demoMeeting({is_owner: !buyer, contact_email: 'other@school.example',
@@ -174,62 +188,54 @@ test('test contacts stay hidden and neither participant is prompted to pay out o
     await ui.poll();
     assert(!ui.find('other@school.example'));
     ui.find('Mark complete').onclick();
-    assert(ui.find(buyer ? 'Did you get in?' : 'Did you swipe them in?'));
+    assert(ui.find(buyer ? 'Did you get in and pay $9.50?' : 'Did you swipe them in and receive $9.50?'));
     ui.find('Go back').onclick();
     ui.find('Report a problem').onclick();
-    assert(ui.find(buyer ? 'I didn’t get in' : 'I swiped them in but they didn’t confirm'));
+    assert(ui.find(buyer ? 'I paid but didn’t get in' : 'I swiped them in but wasn’t paid'));
     ui.find('Go back').onclick();
     ui.result = {...m, completed: true};
     ui.find('Mark complete').onclick();
     await ui.find('Confirm swipe').onclick();
     await flush();
-    assert(ui.find(buyer ? '$9.50 held in your test wallet.' : '$9.50 held in the buyer’s test wallet.'));
-    ui.meetups = [{...m, completed: true, other_completed: true, status: 'completed',
-      hold: {amount_cents: 950, state: 'released'}}];
+    assert(ui.find('You confirmed this swipe. It counts once both students confirm.'));
+    assert(!ui.find('Mark complete'));
+    ui.meetups = [{...m, completed: true, other_completed: true, status: 'completed', can_report: false}];
     await ui.poll();
     assert(ui.get('#mu-history').open);
-    assert(ui.get('#mu-history').querySelector('ul').find(buyer
-      ? '$9.50 released to the seller’s test wallet.' : '$9.50 released to your test wallet.'));
+    assert(ui.get('#mu-history').querySelector('ul').find('Completed · Ferris entrance · #88'));
   }
 });
 
-test('no-shows refund and missing confirmation freezes test credit until review', async () => {
+test('no-show reports require an eligible window and prevent further exchanges', async () => {
   const ui = await fixture(true);
-  ui.meetups = [demoMeeting({})];
+  ui.meetups = [demoMeeting({can_report_no_show: true, arrived: true, sharing: sharingOff})];
   await ui.poll();
-  const expired = {status: 'expired', can_check_in: false};
-  ui.meetups = [demoMeeting({...expired, hold: {amount_cents: 950, state: 'refunded', reason: 'no_show'}})];
+  ui.find('Report a problem').onclick();
+  assert(ui.find('They didn’t show up'));
+  assert(ui.find('Save report').disabled);
+  const select = ui.find('Reason for reporting');
+  select.value = 'no_show';
+  select.onchange();
+  ui.result = demoMeeting({flagged: true, my_issue: 'no_show', can_report: false, sharing: sharingOff});
+  await ui.find('Save report').onclick();
+  await flush();
+  assert.deepEqual(ui.writes, [{url: '/api/meetups/88/report', body: {reason: 'no_show'}}]);
+  assert(ui.find('Exchange paused · Ferris entrance · #88'));
+  for (const action of ['Share email', 'Mark complete', 'I’m here', 'Report a problem']) assert(!ui.find(action));
+  ui.meetups = [demoMeeting({status: 'expired', report_only: true, can_report_no_show: true})];
   await ui.poll();
   const history = ui.get('#mu-history').querySelector('ul');
-  assert(ui.get('#mu-history').open);
-  assert(history.find('Check-in window closed. $9.50 refunded to your test wallet.'));
-  assert(!history.find('Report a problem'));
-  ui.meetups = [demoMeeting({...expired, hold: {amount_cents: 950, state: 'disputed', reason: 'unconfirmed'}})];
-  await ui.poll();
-  assert(ui.find('Missing confirmation. $9.50 in test funds frozen for review.'));
-  assert(ui.find('Report a problem'));
-  assert(!ui.find('Mark complete'));
-  ui.get('#mu-history').open = false;
-  ui.meetups = [demoMeeting({flagged: true, hold: {amount_cents: 950, state: 'released', reason: 'review'}})];
-  await ui.poll();
-  assert(ui.get('#mu-history').open);
-  assert(history.find('Review complete · Ferris entrance'));
-  assert(!history.find('Report a problem'));
-  assert(!ui.find('Report a problem'));
+  assert(history.find('Report a problem'));
+  assert(!history.find('Mark complete'));
 });
 
-test('test wallet and message previews refresh independently, then clear on sign out', async () => {
+test('message previews refresh independently, then clear on sign out', async () => {
   const ui = await fixture(true);
-  const wallet = ui.get('#mu-wallet');
   const messages = ui.get('#mu-messages');
   assert.equal(ui.get('#my-meetups').hidden, false);
-  assert(wallet.find('$25.00 available'));
-  assert(wallet.find('$0.00 held'));
+  assert.equal(ui.get('#mu-sandbox').hidden, false);
   ui.messages = [{id: '88', subject: '[Test] Check in', sms: 'Test SMS', email: '<b>Test email</b>'}];
-  ui.wallet = {available_cents: 1550, held_cents: 950, earned_cents: 0};
   await ui.poll();
-  assert(wallet.find('$15.50 available'));
-  assert(wallet.find('$9.50 held'));
   assert(messages.find('Test SMS'));
   assert(messages.find('<b>Test email</b>'));
   ui.messages = [{id: '88', subject: '[Test] Update', sms: 'New SMS', email: 'New email'}];
@@ -239,7 +245,6 @@ test('test wallet and message previews refresh independently, then clear on sign
   ui.signedOut = true;
   await ui.poll();
   assert(ui.get('#mu-sandbox').hidden);
-  assert.equal(wallet.children.length, 0);
   assert.equal(messages.children.length, 0);
 });
 
@@ -393,6 +398,232 @@ test('only an opted-in tester with a due timeout asks the server to check once p
   outside.deliveryDue = true;
   await outside.poll();
   assert.deepEqual(outside.writes, []);
+});
+
+const sampleDelivery = {simulated: true, phone_suffix: '0101', sms_available: true, email_available: true,
+  email: false, sms: false, sms_replies: true, email_replies: true};
+const sharingOff = {phone: false, email: false, phone_available: true};
+
+test('a STOP in another session invalidates unsaved delivery choices and replaces the revision', async () => {
+  const ui = await fixture(true);
+  ui.delivery = {...sampleDelivery, sms: true, revision: 0};
+  await ui.poll();
+  const email = ui.get('#mu-email');
+  const sms = ui.get('#mu-sms');
+  const save = ui.get('#mu-save-delivery');
+  email.checked = true;
+  email.onchange();
+  assert(!save.disabled);
+  ui.delivery = {...sampleDelivery, revision: 1};
+  await ui.poll();
+  assert(!sms.checked && !email.checked && save.disabled);
+  await save.onclick();
+  assert(!ui.writes.length);
+  email.checked = true;
+  email.onchange();
+  await save.onclick();
+  assert.deepEqual(ui.writes, [
+    {url: '/api/meetups/delivery', body: {sms: false, email: true, revision: 1}}
+  ]);
+});
+
+test('simulated signup works without a meetup, requires a second reply and supports custom replies', async () => {
+  const ui = await fixture(true);
+  ui.delivery = sampleDelivery;
+  await ui.poll();
+  assert(!ui.get('#mu-reply').hidden);
+  assert.match(ui.get('#mu-delivery-title').textContent, /Simulation/);
+  assert(!ui.get('#mu-email').checked);
+  assert(!ui.get('#mu-compose').children.length);
+  const picker = ui.get('#mu-reply-channel');
+  picker.value = 'email';
+  picker.onchange();
+  ui.reply = {reply: 'Reply YES T4AB2', commands: ['YES T4AB2']};
+  await ui.get('#mu-start').onclick();
+  assert(!ui.get('#mu-email').checked);
+  assert.match(ui.get('#mu-response').textContent, /Email · Reply YES T4AB2/);
+  ui.reply = {reply: 'Enabled.', commands: ['STATUS']};
+  ui.delivery = {...sampleDelivery, email: true};
+  await ui.get('#mu-suggestions').find('YES T4AB2').onclick();
+  assert(ui.get('#mu-email').checked);
+  assert(!ui.get('#mu-sms').checked);
+  assert(!ui.get('#mu-suggestions').find('YES T4AB2'));
+  ui.get('#mu-command').value = '   STATUS ';
+  await ui.get('#mu-reply').submit({preventDefault() {}});
+  assert.equal(ui.get('#mu-command').value, '');
+  assert.equal(ui.get('#mu-reply-channel').value, 'email');
+  ui.delivery = sampleDelivery;
+  ui.reply = {reply: 'Email stopped.'};
+  await ui.get('#mu-stop').onclick();
+  assert(!ui.get('#mu-email').checked);
+  assert.deepEqual(ui.writes, ['START', 'YES T4AB2', 'STATUS', 'STOP'].map(command =>
+    ({url: '/api/meetups/reply', body: {channel: 'email', command}})));
+});
+
+test('quick replies keep channel and action codes together, suppress double taps and clear stale confirmations', async () => {
+  const ui = await fixture(true);
+  ui.delivery = {...sampleDelivery, sms: true, email: true};
+  ui.meetups = [demoMeeting({sharing: sharingOff})];
+  ui.messages = [{subject: 'Meetup accepted', sms: 'Text', email: 'Email',
+    commands: {sms: ['SHARE PHONE A1234'], email: ['SHARE EMAIL E5678', 'STOP\nSTART', null]}}];
+  await ui.poll();
+  const messages = ui.get('#mu-messages');
+  assert(!messages.find('STOP\nSTART'));
+  const action = messages.find('SHARE EMAIL E5678');
+  ui.reply = {confirmation_for: 88, reply: 'Share your email?', commands: ['CONFIRM T4AB2']};
+  let release;
+  ui.waitWrite = new Promise(resolve => { release = resolve; });
+  const first = action.onclick();
+  action.onclick();
+  release();
+  await first;
+  assert.equal(ui.get('#mu-reply-channel').value, 'email');
+  assert(ui.get('#mu-suggestions').find('CONFIRM T4AB2'));
+  assert.deepEqual(ui.writes, [{url: '/api/meetups/reply', body: {channel: 'email', command: 'SHARE EMAIL E5678'}}]);
+  ui.reply = {reply: 'Shared', commands: []};
+  ui.meetups = [demoMeeting({sharing: {...sharingOff, email: true}})];
+  await ui.get('#mu-suggestions').find('CONFIRM T4AB2').onclick();
+  assert(ui.find('Stop sharing'));
+  assert.equal(ui.writes[1].body.command, 'CONFIRM T4AB2');
+  assert.equal(ui.writes[1].body.channel, 'email');
+  ui.reply = {reply: 'Your match shared contact details.', commands: ['HIDE A1234']};
+  await messages.find('SHARE PHONE A1234').onclick();
+  assert.equal(ui.writes[2].body.channel, 'sms');
+  ui.messages = [];
+  ui.meetups = [];
+  await ui.poll();
+  assert(!ui.get('#mu-response').textContent);
+  assert(!ui.get('#mu-suggestions').children.length);
+  assert(!ui.get('#mu-messages').children.length);
+  ui.reply = {confirmation_for: 88, reply: 'Confirm entry?', commands: ['CONFIRM STALE']};
+  ui.get('#mu-command').value = 'DONE STALE';
+  await ui.get('#mu-reply').submit({preventDefault() {}});
+  assert.match(ui.get('#mu-response').textContent, /no longer available/);
+  assert(!ui.get('#mu-suggestions').children.length);
+});
+
+test('a contact revoked during a simulated reply cannot reappear with an old action code', async () => {
+  const ui = await fixture(true);
+  ui.delivery = {...sampleDelivery, sms: true};
+  ui.meetups = [demoMeeting({sharing: sharingOff})];
+  ui.messages = [{meeting_id: 88, subject: 'Accepted', sms: 'Updated meetup', email: 'Email',
+    commands: {sms: ['HERE FRESH']}}];
+  ui.reply = {meeting_id: 88, reply: 'Shared contact user@example.edu', commands: ['HERE STALE']};
+  await ui.poll();
+  await ui.get('#mu-check').onclick();
+  assert.equal(ui.get('#mu-response').textContent, 'Text · Updated meetup');
+  assert(ui.get('#mu-suggestions').find('HERE FRESH'));
+  assert(!ui.get('#mu-suggestions').find('HERE STALE'));
+  ui.messages = [];
+  await ui.get('#mu-check').onclick();
+  assert.match(ui.get('#mu-response').textContent, /no longer in your previews/);
+  assert(!ui.get('#mu-suggestions').children.length);
+});
+
+test('real enrollment composers require trusted destinations and never simulate actions or send automatically', async () => {
+  const ui = await fixture(true);
+  const real = {...sampleDelivery, simulated: false, email_to: 'inbox+test@example.edu', sms_to: '+12025550123'};
+  ui.delivery = real;
+  ui.messages = [{subject: 'Request', sms: 'Text', email: 'Email', commands: {sms: ['PASS X123']}}];
+  await ui.poll();
+  const composer = ui.get('#mu-compose');
+  assert.equal(composer.find('Text START').href, 'sms:+12025550123?body=START');
+  assert.equal(composer.find('Email START').href, 'mailto:inbox%2Btest@example.edu?subject=Swipe%20Market&body=START');
+  assert(ui.get('#mu-reply').hidden);
+  assert(!ui.get('#mu-messages').find('PASS X123'));
+  await ui.get('#mu-start').onclick();
+  for (const overrides of [{email_replies: false, sms_replies: false},
+    {sms_to: '+12025550123?body=STOP', email_to: 'inbox@test.edu?bcc=other@test.edu'},
+    {sms_to: 'javascript:alert(1)', email_to: 'inbox@test.edu\nBcc: student@test.edu'}]) {
+    ui.delivery = {...real, ...overrides};
+    await ui.poll();
+    assert(!composer.children.length);
+  }
+  assert.deepEqual(ui.writes, []);
+});
+
+test('contact sharing stays opt-in per meetup, includes explicit confirmation and stops independently of subscriptions', async () => {
+  const ui = await fixture(true);
+  ui.delivery = {...sampleDelivery, sms: true};
+  ui.open();
+  ui.dialog.close();
+  ui.card.price = '0';
+  ui.open();
+  assert.match(ui.get('#mu-terms').textContent, /choose whether to share/);
+  ui.dialog.close();
+  const m = demoMeeting({sharing: sharingOff, price: 0, contact_email: 'user@school.edu',
+    contact_phone: '+12025550123'});
+  ui.meetups = [m];
+  await ui.poll();
+  assert(!ui.find('user@school.edu').href && !ui.find('+12025550123').href);
+  ui.find('Share email').onclick();
+  assert(ui.find('Confirm sharing'));
+  ui.find('Go back').onclick();
+  assert.deepEqual(ui.writes, []);
+  ui.find('Share phone').onclick();
+  ui.result = {...m, sharing: {...sharingOff, phone: true}};
+  await ui.find('Confirm sharing').onclick();
+  await flush();
+  assert(!ui.find('Share phone'));
+  ui.find('Share email').onclick();
+  ui.result = {...m, sharing: {...sharingOff, email: true, phone: true}};
+  await ui.find('Confirm sharing').onclick();
+  await flush();
+  assert(ui.find('Sharing your email and phone'));
+  ui.result = m;
+  await ui.find('Stop sharing').onclick();
+  await flush();
+  assert(ui.get('#mu-sms').checked);
+  assert.deepEqual(ui.writes, [
+    {url: '/api/meetups/88/share', body: {phone: true, email: false}},
+    {url: '/api/meetups/88/share', body: {phone: true, email: true}},
+    {url: '/api/meetups/88/share', body: {phone: false, email: false}}
+  ]);
+  assert(ui.find('user@school.edu'), 'the other student controls their own contact');
+});
+
+test('sharing and revocation send the exact server revision, including zero', async () => {
+  const ui = await fixture(true);
+  ui.delivery = sampleDelivery;
+  const m = demoMeeting({sharing: {...sharingOff, revision: 0}});
+  ui.meetups = [m];
+  await ui.poll();
+  ui.find('Share email').onclick();
+  ui.result = {...m, sharing: {...sharingOff, email: true, revision: 2}};
+  await ui.find('Confirm sharing').onclick();
+  await flush();
+  ui.result = {...m, sharing: {...sharingOff, revision: 3}};
+  await ui.find('Stop sharing').onclick();
+  assert.deepEqual(ui.writes, [
+    {url: '/api/meetups/88/share', body: {phone: false, email: true, revision: 0}},
+    {url: '/api/meetups/88/share', body: {phone: false, email: false, revision: 2}}
+  ]);
+});
+
+test('verified contact links only appear on a currently accepted and unrestricted meetup', async () => {
+  const ui = await fixture(true);
+  ui.delivery = {...sampleDelivery, simulated: false};
+  const m = demoMeeting({contact_email: 'user+test@school.edu', contact_phone: '+12025550123',
+    sharing: {...sharingOff, phone_available: false}});
+  ui.meetups = [m];
+  await ui.poll();
+  assert.equal(ui.find(m.contact_email).href, 'mailto:user%2Btest@school.edu');
+  assert.equal(ui.find(m.contact_phone).href, 'sms:+12025550123');
+  assert(!ui.find('Share phone'));
+  for (const patch of [{status: 'pending'}, {report_only: true}, {flagged: true}, {sharing: null},
+                        {status: 'completed'}, {status: 'expired'}, {status: 'canceled'}]) {
+    ui.meetups = [{...m, ...patch}];
+    await ui.poll();
+    for (const root of [ui.get('#mu-active'), ui.get('#mu-history').querySelector('ul')]) {
+      assert(!root.find(m.contact_email) && !root.find(m.contact_phone));
+      assert(!root.find('Share phone') && !root.find('Share email'));
+    }
+  }
+  ui.meetups = [m];
+  await ui.poll();
+  ui.signedOut = true;
+  await ui.poll();
+  assert(!ui.find(m.contact_email) && !ui.find(m.contact_phone));
 });
 
 test('free swipe, single minute remaining, server rejection and local expiry', async () => {

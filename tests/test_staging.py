@@ -71,7 +71,10 @@ def rehearse():
         assert str(db.engine.url) == "sqlite:///:memory:"
         tables = set(inspect(db.engine).get_table_names())
         assert ("swipe_meetup" in tables) == meetups and ("swipe_alert" in tables) == alerts
-        assert ("demo_hold" in tables) == meetups
+        assert "demo_hold" not in tables and "demo_hold" not in app.extensions
+        assert "STAGING_REVIEWER" not in app.config
+        assert ("staging_replies" in app.extensions) == meetups
+        assert ("demo_contact_choice" in tables) == meetups
         assert len(tables) == 5 + 2 * meetups + alerts
         user = User(name="Test", email="one@barnard.edu")
         db.session.add(SellerListing(user=user, dining_hall="Any", date="2099-01-02",
@@ -97,10 +100,14 @@ def rehearse():
                               data={"listing_type":"seller","listing_id":"1"})
             assert "No email was sent." in response.text
         else:
+            data = c.get("/api/meetups", base_url=base).json
+            assert "wallet" not in data and data["messages"] == []
+            assert data["delivery"]["simulated"] and not data["delivery"]["email"] and not data["delivery"]["sms"]
             response = c.post("/api/meetups", base_url=base, json=dict(listing_type="seller",
                 listing_id=1, date="2099-01-02", time="12:20", price=5, hall="Ferris",
-                payment="Test hold", authorize_cents=500))
+                payment="Cash"))
             assert response.status_code == 200
+            assert response.json["meetup"]["payment"] == "Cash" and "hold" not in response.json["meetup"]
         if alerts:
             assert c.put("/api/alerts", base_url=base, json=dict(type="seller", hall="Any",
                          date="all", payment="Any")).status_code == 200
