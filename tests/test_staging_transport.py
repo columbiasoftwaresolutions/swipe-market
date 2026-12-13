@@ -2,10 +2,12 @@
 import base64
 import json
 import os
+import re
 import unittest
 from email import message_from_bytes, policy
+from html import unescape
 from unittest.mock import Mock, patch
-from urllib.parse import parse_qs
+from urllib.parse import parse_qs, urlsplit
 
 import requests
 
@@ -190,9 +192,77 @@ class StagingTransportTests(unittest.TestCase):
         self.assertEqual(mail["To"], STUDENT)
         html = mail.get_content()
         self.assertIn("mailto:replies%2Btest@example.org?subject=Swipe%20Market&amp;body=SHARE%20EMAIL%20AG342SET", html)
+        self.assertIn(">Review sharing my email</a>", html)
+        self.assertIn(">SHARE EMAIL AG342SET</code>", html)
         self.assertNotIn("3456JHHJ", html)
         self.assertNotIn("other@example.org", html)
         self.assertNotIn("https:", html)
+
+    def draft_mail(self, commands, **changes):
+        self.transport.reply_to = "replies+test@example.org"
+        message = {**MSG, "commands": {"email": commands}, **changes}
+        self.assertTrue(self.transport.send(STUDENT, "email", message))
+        raw = self.outbox.call_args.kwargs["body"]["raw"]
+        return message_from_bytes(base64.urlsafe_b64decode(raw), policy=policy.default)
+
+    def test_human_labels_keep_the_original_reply_and_copyable_command(self):
+        verbs = ["ACCEPT", "PASS", "LEAVE", "HERE", "DONE", "CONFIRM", "YES", "PROBLEM", "NOSHOW",
+                 "SHARE EMAIL", "SHARE PHONE", "HIDE"]
+        choices = [verb + " AG342SET" for verb in verbs] + ["START", "STOP", "STATUS", "HELP", "HIDE ALL"]
+        mail = self.draft_mail(choices, meeting_id=42)
+        self.assertEqual(mail["Subject"], "Swipe Market [Test] #42 Meetup accepted")
+        html = mail.get_content()
+        self.assertIn("open a draft", html)
+        self.assertIn("Remove your email signature", html)
+        links = re.findall(r'<a href="([^"]+)" [^>]*>([^<]+)</a>', html)
+        self.assertEqual(len(links), len(choices))
+        self.assertEqual(re.findall(r"<code[^>]*>([^<]+)</code>", html), choices)
+        for command, (target, label) in zip(choices, links):
+            link = urlsplit(unescape(target))
+            self.assertEqual(link.scheme, "mailto")
+            self.assertEqual(link.path, "replies%2Btest@example.org")
+            self.assertEqual(parse_qs(link.query), {"subject": ["Swipe Market"], "body": [command]})
+            self.assertNotIn("AG342SET", label)
+            self.assertNotEqual(label, command)
+        self.assertIn(">Accept meetup</a>", html)
+        self.assertIn(">Check in</a>", html)
+        self.assertIn(">Report a no-show</a>", html)
+        self.assertIn(">Cancel meetup</a>", html)
+        self.assertIn(">Turn off email updates</a>", html)
+
+    def test_status_choices_follow_their_meetup_numbers_and_page(self):
+        text = ("[Test] Choose a meetup. #38 Ferris 01/02 12:00 PM ET - Seller $7.00 - Needs reply - STATUS WA284ABN"
+                " / #2 Ferris 01/02 12:00 PM ET - Buyer $7.00 - Check in - STATUS SUN223XY"
+                " / More meetups with STATUS 2")
+        mail = self.draft_mail(["STATUS SUN223XY", "STATUS WA284ABN", "STATUS 2"], email=text)
+        self.assertEqual(mail["Subject"], "Swipe Market [Test] Meetup accepted")
+        self.assertEqual(re.findall(r"<a [^>]*>([^<]+)</a>", mail.get_content()),
+                         ["View meetup #2", "View meetup #38", "View page 2"])
+        html = self.draft_mail(["STATUS SUN223XY", "STATUS WA284ABN"]).get_content()
+        self.assertIn(">View option 1</a>", html)
+        self.assertIn(">View option 2</a>", html)
+
+    def test_only_issued_command_shapes_and_positive_meetup_ids_are_rendered(self):
+        invalid = ["HERE", "START AG342SET", "CANCEL", "CONFIRM 12345678", "SHARE PHONE AG342SET extra",
+                   "SHARE SOMETHING AG342SET", "ACCEPT 7.00 AG342SET", "PAY AG342SET", "STATUS 0",
+                   "STATUS 123456", "STATUS AIO1234L", "HERE BAD", "STOP\nBcc:x", "PASS <b>AA</b>", None, 7]
+        for key in (True, -1, 0, "22", "5\r\nCc: bad"):
+            mail = self.draft_mail(invalid, meeting_id=key, email="[Test] <b>Privacy</b> & details.")
+            self.assertEqual(mail["Subject"], "Swipe Market [Test] Meetup accepted")
+            self.assertNotIn("Cc", mail)
+            self.assertNotIn("mailto:", mail.get_content())
+            self.assertNotIn("<code", mail.get_content())
+            self.assertIn("&lt;b&gt;Privacy&lt;/b&gt; &amp; details.", mail.get_content())
+        long = self.draft_mail([], meeting_id=999, subject="[Test] " + "x" * 120)
+        self.assertRegex(str(long["Subject"]), r"^Swipe Market \[Test\] #999 x{95}$")
+
+    def test_confirmation_drafts_name_what_the_student_confirms(self):
+        for prompt, label in (("Share your university email?", "Confirm sharing"),
+                              ("Confirm only if you got in and paid.", "Confirm swipe")):
+            message = self.draft_mail(["CONFIRM AG342SET"], email="[Test] #6 Ferris. " + prompt)
+            self.assertIn(f">{label}</a>", message.get_content())
+        withdrawal = self.draft_mail(["LEAVE AG342SET"], email="[Test] #6 Request sent. Ferris.")
+        self.assertIn(">Withdraw request</a>", withdrawal.get_content())
 
     def test_gmail_failures_and_missing_message_id_never_retry(self):
         execute = self.outbox.return_value.execute

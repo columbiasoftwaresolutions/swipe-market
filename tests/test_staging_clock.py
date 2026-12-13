@@ -132,4 +132,56 @@ def exercise():
         assert transport.send.call_count == 3
         assert transport.send.call_args.args[:2] == (SECOND, "sms")
         assert transport.send.call_args.args[2]["id"].startswith("4-")
+
+        # A booking made in advance gets a fresh HERE menu at -15 min.
+        # No replay after a restart, STOP, first arrival, or late opt-in.
+        opening = AT + timedelta(hours=4)
+        now.return_value = opening - timedelta(minutes=25)
+        enroll(FIRST, now.return_value)
+        transport.send.reset_mock()
+        with app.app_context():
+            for key in range(10, 16):
+                seed(key, -255, price=0 if key == 11 else 7)
+            db.session.flush()
+            for key in range(10, 16):
+                row = db.session.get(Meetup, key)
+                row.owner_arrived = False
+                if key == 12:
+                    continue  # no earlier notification in this process
+                for user in (row.owner, row.requester):
+                    delivery.send(row, user, now.return_value)
+                if key == 10:
+                    delivery.cancel_for(row, keep_opening=True)  # HIDE ALL
+                if key == 13:
+                    row.owner_arrived = True
+                if key == 14:
+                    row.requester_issue = "no_exchange"
+                if key == 15:
+                    row.status = "canceled"
+                    delivery.cancel_for(row)
+            db.session.commit()
+        old = transport.send.call_args_list[0].args[2]
+        assert "Check-in opens" in old["sms"] and "HERE" not in old["sms"]
+        transport.send.reset_mock()
+        now.return_value = opening - timedelta(minutes=1)
+        tick()
+        transport.send.assert_not_called()
+        delivery.update(SECOND, {"sms": False, "email": False}, now.return_value)
+        now.return_value = opening
+        with patch.dict(app.config, STAGING_DELIVERY=False):
+            tick()
+        with patch.dict(os.environ, BANNED_UNIS="buyer"):
+            tick()
+        transport.send.assert_not_called()
+        enroll(SECOND, opening)
+        tick()
+        tick()
+        transport.send.assert_called_once()
+        address, channel, notice = transport.send.call_args.args
+        assert (address, channel) == (FIRST, "sms")
+        assert notice["id"] == "10-check-in-open" and "Check-in is open" in notice["sms"]
+        assert "HERE " in notice["sms"] and notice["codes"]["sms"] != old["codes"]["sms"]
+        now.return_value += timedelta(minutes=5)
+        tick()
+        transport.send.assert_called_once()
         network.assert_not_called()

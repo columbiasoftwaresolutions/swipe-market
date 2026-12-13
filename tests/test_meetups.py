@@ -214,6 +214,85 @@ class MeetupTests(unittest.TestCase):
         self.assertEqual(Meetup.completed_counts(), {self.people[0]: 1, self.people[1]: 1})
         self.assertFalse(self.listing().is_active)
 
+    def test_meetup_block_never_identifies_match_and_only_blocker_can_undo(self):
+        key = self.reserve()
+        self.assertEqual(self.action(CAROL, key, "block").status_code, 404)
+        self.assertEqual(self.action(BOB, key, "block", uni="carol").status_code, 400)
+        self.assertFalse(self.listing().is_active)
+        self.mail.reset_mock()
+        self.assertEqual(self.action(BOB, key, "block").json, {"success": True})
+        self.assertTrue(self.listing().is_active)
+        self.assertEqual(self.inbox(ALICE), [])
+        self.assertEqual(self.inbox(BOB), [])
+        self.mail.assert_not_called()
+
+        def profile():
+            result = self.client(BOB).get("/api/get_blocked_users", base_url=BASE)
+            self.assertEqual(result.status_code, 200)
+            self.assertNotIn("alice", result.get_data(as_text=True).lower())
+            return result.json["blocked_users"]
+
+        block, = profile()
+        self.assertEqual(block["label"], f"Match from meetup #{key}")
+        with patch.dict(app.config, MEETUPS_ENABLED=False):
+            self.assertEqual(profile()[0]["id"], block["id"])
+        payload = {"block_id": block["id"]}
+        self.client(CAROL).post("/api/unblock_user", json=payload, base_url=BASE)
+        self.assertEqual(profile(), [block])
+        self.assertEqual(self.create().status_code, 409)
+        self.client(BOB).post("/api/unblock_user", json=payload, base_url=BASE)
+        self.assertEqual(profile(), [])
+        self.assertEqual(self.create().status_code, 200)
+
+    def test_inline_block_does_not_erase_an_arrival_or_a_report(self):
+        key = self.reserve()
+        self.assertEqual(self.action(BOB, key, "arrive").status_code, 200)
+        self.assertEqual(self.action(ALICE, key, "block").status_code, 200)
+        self.assertTrue(self.inbox(BOB)[0]["report_only"])
+        self.assertFalse(self.listing().is_active)
+        self.assertEqual(self.report(BOB, key, "no_exchange").status_code, 200)
+        self.assertEqual(self.inbox(BOB)[0]["my_issue"], "no_exchange")
+        self.assertNotIn("no_exchange", str(self.inbox(ALICE)))
+        self.assertEqual(self.action(BOB, key, "availability").status_code, 404)
+
+    def test_change_time_uses_current_terms_without_sending_a_request(self):
+        key = self.reserve()
+        details, = self.inbox(BOB)
+        self.assertTrue(details["was_accepted"])
+        self.assertEqual(details["at_utc"], "2030-01-02T17:10:00Z")
+        self.assertEqual(self.action(BOB, key, "availability").status_code, 404)
+        self.assertEqual(self.action(BOB, key, "cancel").status_code, 200)
+        self.mail.reset_mock()
+        for who in (ALICE, CAROL):
+            self.assertEqual(self.action(who, key, "availability").status_code, 404)
+        self.assertEqual(self.action(BOB, key, "availability", price=1).status_code, 400)
+        self.listing().price = 9
+        db.session.commit()
+        current = self.action(BOB, key, "availability").json["listing"]
+        self.assertEqual(current, dict(type="seller", id=self.data["listing_id"], price=9,
+                                       date="2030-01-02", start="11:30", end="13:00",
+                                       halls="John Jay, JJ's", payment="Venmo, Cash"))
+        self.assertTrue(self.listing().is_active)
+        self.assertEqual(Meetup.query.count(), 1)
+        self.mail.assert_not_called()
+        self.assertEqual(self.create().status_code, 400)
+        self.assertEqual(self.create(price=9, time="12:30").status_code, 200)
+        self.assertEqual(self.action(BOB, key, "availability").status_code, 409)
+
+    def test_change_time_rejects_expiry_competing_booking_and_block(self):
+        key = self.reserve()
+        self.action(ALICE, key, "cancel")
+        self.now.return_value = NOON + timedelta(hours=1)
+        self.assertEqual(self.action(BOB, key, "availability").status_code, 409)
+        self.now.return_value = NOON
+        second = self.create(CAROL).json["meetup"]["id"]
+        self.action(ALICE, second, "accept")
+        self.assertEqual(self.action(BOB, key, "availability").status_code, 409)
+        self.action(ALICE, second, "cancel")
+        self.assertEqual(self.action(BOB, key, "availability").status_code, 200)
+        self.client(ALICE).post("/api/block_user", json={"blocked_uni": "bob"}, base_url=BASE)
+        self.assertEqual(self.action(BOB, key, "availability").status_code, 404)
+
     def test_blocking_accepted_releases_and_hides(self):
         key = self.reserve()
         response = self.client(BOB).post("/api/block_user", json={"blocked_uni": "alice"}, base_url=BASE)

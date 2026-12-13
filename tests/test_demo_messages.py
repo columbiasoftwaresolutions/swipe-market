@@ -66,6 +66,16 @@ class DemoMessageTests(unittest.TestCase):
         self.assertIn("Missing confirmation", preview(minutes=31, **both)["sms"])
         self.assertIn("Check-in window closed", preview(minutes=31)["sms"])
 
+    def test_exact_opening_and_reporting_times_include_the_day_across_midnight(self):
+        early = preview(minutes=-16)
+        for field in ("sms", "email"):
+            self.assertIn("Check-in opens Jul 1 at 11:48 PM ET", early[field])
+            self.assertIn("You give a swipe", early[field])
+            self.assertIn("You get a swipe", preview(user=2, minutes=-16)[field])
+            self.assertIn("first check-in locks cancellation", preview(minutes=-15)[field])
+            self.assertIn("Report a problem by Jul 3 at 12:03 AM ET", preview(minutes=31)[field])
+            self.assertNotIn("Report a problem", preview(minutes=1441)[field])
+
     def test_direct_payment_confirmation_is_role_specific(self):
         for listing_type, buyer, seller in (("seller", 2, 1), ("buyer", 1, 2)):
             args = dict(owner_arrived=True, requester_arrived=True, listing_type=listing_type)

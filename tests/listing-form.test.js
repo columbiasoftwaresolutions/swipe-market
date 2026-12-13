@@ -23,20 +23,25 @@ class Control {
   }
 }
 
-function fixture(editing = false, amount = '8.50') {
+function fixture(editing = false, amount = '8.50', {
+  search = '', postback = false, freeOnly = false, now = '2027-01-01T01:04:00Z',
+  day = '2026-12-31', start = '11:00', end = '13:00',
+} = {}) {
   const nodes = {};
-  const get = id => nodes[id] ??= new Control();
+  const get = id => freeOnly && ['free-swipe', 'free-option', 'payment-method-group', 'payment-terms',
+    'price-label', 'amount-field'].includes(id) ? null : nodes[id] ??= new Control();
   const group = (id, options) => {
     const boxes = options.map(value => new Control(value));
     get(id).querySelectorAll = () => boxes;
     return boxes;
   };
   const halls = group('dining-hall-group', ['Any', 'John Jay', 'Ferris']);
-  const methods = group('payment-method-group', ['Any', 'Venmo', 'Cash']);
+  const methods = freeOnly ? [] : group('payment-method-group', ['Any', 'Venmo', 'Cash']);
   const form = get('listingForm');
-  form.dataset = { editing: String(editing) };
+  form.dataset = { editing: String(editing), postback: String(postback) };
   form.elements = {
-    price: new Control(amount), start_time: new Control('11:00'), end_time: new Control('13:00'),
+    date: Object.assign(new Control(day), {min: '2026-12-31'}),
+    price: new Control(amount), start_time: new Control(start), end_time: new Control(end),
     listing_type: new Control('seller'), weeks: editing ? undefined : new Control('1'),
   };
   const ui = { get, form, halls, methods, window: new Control(), signedIn: true,
@@ -49,6 +54,9 @@ function fixture(editing = false, amount = '8.50') {
   };
   runInNewContext(source, {
     document: { getElementById: get }, window: ui.window, requireSignIn: () => ui.signedIn,
+    location: {search}, URLSearchParams, Date: class extends Date {
+      constructor(value = now) { super(value); }
+    },
   });
   return ui;
 }
@@ -67,6 +75,72 @@ test('Any and specific options are mutually exclusive in either order', () => {
     ui.toggle(boxes[2], name);
     assert(boxes[0].message);
   }
+});
+
+test('a filtered donation link selects a hall and tomorrow in New York, without payment fields', () => {
+  const {get, form, halls} = fixture(false, '', {
+    search: '?type=seller&hall=John+Jay&date=tomorrow&payment=Free',
+  });
+  assert.equal(form.elements.date.value, '2027-01-01');
+  assert.equal(form.elements.price.value, '0');
+  assert(halls[1].checked);
+  assert(get('free-swipe').checked);
+  for (const id of ['amount-field', 'payment-method-group', 'payment-terms']) assert(get(id).hidden);
+  assert.equal(get('post-listing-submit').textContent, 'Post donation');
+  assert.equal(get('repeat-summary').textContent, 'Repeat weekly');
+});
+
+test('a current request starts now in New York and preselects an available method', () => {
+  const {get, form, halls, methods} = fixture(false, '', {
+    search: '?type=buyer&hall=Ferris&date=now&payment=Venmo',
+  });
+  assert.equal(form.elements.listing_type.value, 'buyer');
+  assert.equal(form.elements.date.value, '2026-12-31');
+  assert.equal(form.elements.start_time.value, '20:04');
+  assert.equal(form.elements.end_time.value, '21:04');
+  assert.equal(form.elements.end_time.message, '');
+  assert(halls[2].checked && methods[1].checked);
+  assert(!get('payment-method-group').hidden && !get('payment-terms').hidden);
+  assert.equal(get('post-listing-submit').textContent, 'Post request');
+});
+
+test('New York midnight keeps the last valid minute and rolls over when no time remains', () => {
+  for (const when of ['today', 'now']) {
+    const options = {search:'?date=' + when, day:'2027-01-01', start:'00:00', end:'01:00'};
+    const late = fixture(false, '', {...options, now:'2027-01-01T04:58:00Z'}).form.elements;
+    assert.equal(late.date.value, '2026-12-31');
+    assert.equal(late.start_time.value, '23:58');
+    assert.equal(late.end_time.value, '23:59');
+    const rollover = fixture(false, '', {...options, now:'2027-01-01T04:59:00Z'}).form.elements;
+    assert.equal(rollover.date.value, '2027-01-01');
+    assert.equal(rollover.start_time.value, '00:00');
+    assert.equal(rollover.end_time.value, '01:00');
+  }
+});
+
+test('only new listings take defaults and unsupported options do not get selected', () => {
+  const search = '?type=buyer&hall=Ferris&date=tomorrow&payment=Free';
+  for (const editing of [true, false]) {
+    const {form, halls} = fixture(editing, '7', {postback: !editing, search});
+    assert.equal(form.elements.listing_type.value, 'seller');
+    assert.equal(form.elements.date.value, '2026-12-31');
+    assert.equal(form.elements.price.value, '7');
+    assert(!halls.some(el => el.checked));
+  }
+  const {form, halls, methods} = fixture(false, '', {search:'?type=other&hall=Unknown&payment=Fake'});
+  assert.equal(form.elements.listing_type.value, 'seller');
+  assert(![...halls, ...methods].some(el => el.checked));
+});
+
+test('free-only forms omit the payment controls and still allow repeating donations', () => {
+  const {get, form, halls} = fixture(false, '0', {freeOnly:true, search:'?hall=Ferris&payment=Venmo'});
+  assert(halls[2].checked);
+  assert.equal(get('post-listing-submit').textContent, 'Post donation');
+  form.elements.weeks.value = '2';
+  form.fire('change');
+  assert.equal(get('repeat-summary').textContent, 'Weekly for 2 weeks');
+  assert.equal(get('post-listing-submit').textContent, 'Post 2 listings');
+  assert(!form.fire('submit').prevented);
 });
 
 test('editing a paid swipe as free and back restores amount and selected methods', () => {

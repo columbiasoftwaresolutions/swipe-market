@@ -7,7 +7,7 @@ import base64
 import os
 import sys
 from contextlib import contextmanager
-from datetime import datetime
+from datetime import date, datetime, timedelta
 from email import message_from_bytes
 from email.policy import default
 from pathlib import Path
@@ -35,6 +35,7 @@ INTRO_EMAIL = "first@barnard.edu"
 # cookie, profile creation and redirects. No provider scripts or tokens are used.
 FAKE_SIGN_IN = """
 const signIn = document.createElement('button');
+signIn.type = 'button';
 signIn.textContent = 'Test sign-in';
 signIn.onclick = () => {
   const callback = document.getElementById('g_id_onload').dataset.callback;
@@ -98,6 +99,8 @@ def email_flow(browser, base, errors, owner_email, gmail):
     submissions = []
     page.on("request", lambda req: submissions.append(req.method) if req.url == endpoint else None)
     contact = page.locator(".contact-button")
+    page.locator("#market-hall").select_option(label="John Jay")
+    page.locator("#market-payment").select_option("Free")
     expect(contact).to_have_text("Contact seller")
     contact.click()
     expect(page.locator("#account-notice")).to_contain_text("Sign in")
@@ -113,6 +116,9 @@ def email_flow(browser, base, errors, owner_email, gmail):
     fits(page)
     page.locator("#myForm .cancel").click()
     expect(page.locator("#myForm")).to_be_hidden()
+    expect(page.locator("#market-hall")).to_have_value("John Jay")
+    expect(page.locator("#market-payment")).to_have_value("Free")
+    expect(page.locator("#market-remember")).not_to_be_checked()
     gmail.assert_not_called()
     assert not submissions
 
@@ -164,21 +170,28 @@ def paid_completion(buyer, seller, buyer_email, owner_email, mail):
     seller.reload(wait_until="networkidle")
     button(seller, "Accept").click()
     expect(seller.locator("#mu-active")).to_contain_text("Confirmed")
+    expect(seller.locator("#mu-active")).to_contain_text("12:30 PM")
+    expect(seller.locator("#mu-active")).to_contain_text("neither can cancel")
     expect(seller.locator("#mu-active")).not_to_contain_text(buyer_email)
     expect(button(seller, "Mark complete")).to_have_count(0)
+    expect(button(seller, "Cancel meetup")).to_be_visible()
     button(seller, "I’m here").click()
     expect(button(seller, "I’m here")).to_have_count(0)
+    expect(button(seller, "Cancel meetup")).to_have_count(0)
+    expect(button(seller, "Report a problem")).to_be_visible()
     expect(seller.locator("#mu-active")).not_to_contain_text(buyer_email)
     expect(button(seller, "Mark complete")).to_have_count(0)
 
     buyer.bring_to_front()
     buyer.reload(wait_until="networkidle")
     expect(button(buyer, "I’m here")).to_be_visible()
+    expect(button(buyer, "Cancel meetup")).to_have_count(0)
     expect(buyer.locator("#mu-active")).not_to_contain_text(owner_email)
     expect(button(buyer, "Mark complete")).to_have_count(0)
     button(buyer, "I’m here").click()
     expect(buyer.locator("#mu-active")).to_contain_text(owner_email)
     button(buyer, "Mark complete").click()
+    expect(buyer.locator("#mu-active")).to_contain_text("Did you get in and pay $8.00?")
     expect(button(buyer, "Confirm swipe")).to_be_visible()
     fits(buyer)
     calls = mail.call_count
@@ -193,7 +206,9 @@ def paid_completion(buyer, seller, buyer_email, owner_email, mail):
     seller.bring_to_front()
     seller.reload(wait_until="networkidle")
     expect(seller.locator("#mu-active")).to_contain_text(buyer_email)
+    expect(seller.locator("#mu-active")).to_contain_text("Your confirmation needed")
     button(seller, "Mark complete").click()
+    expect(seller.locator("#mu-active")).to_contain_text("Did you swipe them in and receive $8.00?")
     button(seller, "Confirm swipe").click()
     expect(seller.locator("#mu-status")).to_contain_text("Swipe complete. Both students confirmed.")
     expect(seller.locator("#mu-history ul")).to_be_visible()
@@ -206,6 +221,52 @@ def paid_completion(buyer, seller, buyer_email, owner_email, mail):
     expect(buyer.locator("#mu-history ul")).to_contain_text("Completed")
     expect(buyer.locator("#mu-active li")).to_have_count(0)
     fits(buyer)
+
+
+def weekly_donations(page, base, errors):
+    """Turn an unsuccessful mobile search into an editable offer for the same hall."""
+    page.locator("#have-tab").click()
+    page.locator("#market-hall").select_option(label="Ferris")
+    page.locator("#market-free-now").click()
+    expect(page.locator("#market-date")).to_have_value("now")
+    expect(page.locator("#market-payment")).to_have_value("Free")
+    page.locator("#market-date").select_option("tomorrow")
+    expect(page.locator("#market-empty")).to_be_visible()
+    fits(page)
+
+    page.locator("#postListingsButton").click()
+    expect(page.locator("#profile-icon")).to_be_visible()
+    expect(page.locator("input[value=seller]")).to_be_checked()
+    expect(page.locator("#dining-hall-group input[value=Ferris]")).to_be_checked()
+    today = date.fromisoformat(page.locator("#date").get_attribute("min"))
+    expect(page.locator("#date")).to_have_value((today + timedelta(days=1)).isoformat())
+    expect(page.locator("#free-swipe")).to_be_checked()
+    expect(page.locator("#post-listing-submit")).to_have_text("Post donation")
+    expect(page.locator("#payment-method-group")).to_be_hidden()
+    page.locator("#free-swipe").uncheck()
+    expect(page.locator("#price")).to_be_visible()
+    expect(page.locator("#payment-method-group")).to_be_visible()
+    page.locator("#free-swipe").check()
+    expect(page.locator("#payment-method-group")).to_be_hidden()
+    page.locator("#date").fill("2099-02-01")
+    page.locator("#start_time").fill("12:00")
+    page.locator("#end_time").fill("13:00")
+    page.locator("#repeat-listing summary").click()
+    page.locator("#weeks").select_option("2")
+    fits(page)
+    expect(page.locator("#price")).to_have_value("0")
+    assert page.locator("#listingForm").evaluate("f => f.checkValidity()")
+    with page.expect_response(base + "/submit_listing") as response:
+        page.locator("#post-listing-submit").click()
+    assert response.value.status == 302, (response.value.status, errors)
+    expect(page).to_have_url(base + "/?type=seller")
+    expect(page.locator(".market-message.success")).to_contain_text("Posted 2 weekly listings")
+    expect(page.locator("#market-count")).to_have_text("0 swipe offers")
+    expect(page.locator(".market-yours:visible")).to_have_text(["Yours", "Yours"])
+    expect(page.locator(".edit-button:visible")).to_have_count(2)
+    page.locator("#market-own-link").click()
+    expect(page.locator(".edit-button").first).to_be_focused()
+    fits(page)
 
 
 def staging_flow():
@@ -245,6 +306,12 @@ def staging_flow():
         browser = playwright.chromium.launch(args=[
             "--no-proxy-server", "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1",
         ])
+        guest = open_page(browser, base, None, 320, errors)
+        expect(guest.locator("#market-guest")).to_be_visible()
+        expect(guest.locator("#market-results")).to_be_hidden()
+        expect(guest.locator(".market-card")).to_have_count(0)
+        fits(guest)
+        guest.close()
         buyer = open_page(browser, base, buyer_email, 390, errors)
         expect(buyer.locator("#mu-wallet, .mu-hold")).to_have_count(0)
         expect(buyer.locator("#mu-sms")).not_to_be_checked()
@@ -387,6 +454,8 @@ def run():
         fits(guest)
         guest.locator(".contact-button").click()
         expect(guest.locator("#account-notice")).to_contain_text("Sign in")
+        # The provider script was blocked locally. Recovery stays on this page.
+        expect(guest.get_by_role("button", name="Try again", exact=True)).to_be_visible()
         guest.close()
 
         buyer = open_page(browser, base, buyer_email, 390, errors)
@@ -395,10 +464,22 @@ def run():
         buyer.locator("#market-payment").select_option(label="Cash")
         buyer.locator(".contact-button").click()
         expect(buyer.locator("#mu-form select[name=hall]")).to_have_value("Ferris")
+        expect(buyer.locator("#mu-form select[name=payment]")).to_have_value("Cash")
         fits(buyer)
         buyer.locator("#mu-form button[type=submit]").click()
         expect(buyer.locator("#mu-active")).to_contain_text("Waiting for a reply")
+        # A pending listing should lead back to this request, even after a
+        # reload. Opening it must not send a second proposal.
+        expect(buyer.locator(".contact-button")).to_have_text("View request")
+        buyer.reload(wait_until="networkidle")
+        buyer.get_by_role("button", name="View request", exact=True).click()
+        expect(buyer.locator("#mu-active li")).to_be_focused()
+        expect(buyer.locator("#meetup-dialog")).to_be_hidden()
+        assert mail.call_count == 1
         seller = open_page(browser, base, owner_email, 1280, errors)
+        expect(seller.locator("#mu-active")).to_contain_text("Reply by 12:00 PM ET")
+        expect(seller.locator("#market-count")).to_have_text("0 swipe offers")
+        expect(seller.locator(".market-yours")).to_have_text("Yours")
         seller.get_by_role("button", name="Accept", exact=True).click()
         expect(seller.locator("#mu-active")).to_contain_text("Confirmed")
         expect(seller.locator("#mu-active")).not_to_contain_text(buyer_email)
@@ -412,29 +493,26 @@ def run():
         buyer.get_by_role("button", name="Cancel meetup", exact=True).click()
         buyer.get_by_role("button", name="Yes, cancel meetup", exact=True).click()
         expect(buyer.locator("#mu-history")).to_contain_text("Canceled")
-        buyer.reload(wait_until="networkidle")
+        # Rechecking availability should restore the prior choices for review
+        # without committing the students to a new appointment.
+        buyer.locator("#mu-history").get_by_role("button", name="Choose another time").click()
+        expect(buyer.locator("#meetup-dialog")).to_be_visible()
+        expect(buyer.locator("#mu-form select[name=hall]")).to_have_value("Ferris")
+        expect(buyer.locator("#mu-form select[name=payment]")).to_have_value("Cash")
+        buyer.locator("#mu-close").click()
+        expect(buyer.locator("#mu-active li")).to_have_count(0)
+        assert mail.call_count == 3
+        expect(buyer.locator("#mu-reload")).to_be_visible()
+        # Refreshing meetups alone cannot restore inventory. Keep a way back
+        # to the reopened listing until a full reload.
+        buyer.wait_for_load_state("networkidle")
+        with buyer.expect_response(base + "/api/meetups"):
+            buyer.locator("#mu-refresh").click()
+        buyer.locator("#mu-reload").click()
+        buyer.wait_for_load_state("networkidle")
         expect(buyer.locator(".contact-button")).to_be_visible()
         paid_completion(buyer, seller, buyer_email, owner_email, mail)
-        buyer.locator("#postListingsButton").click()
-        expect(buyer.locator("#profile-icon")).to_be_visible()
-        buyer.locator("input[value=seller]").check()
-        buyer.locator("#dining-hall-group input[value=Any]").check()
-        buyer.locator("#free-swipe").check()
-        expect(buyer.locator("#payment-method-group")).to_be_hidden()
-        buyer.locator("#date").fill("2099-02-01")
-        buyer.locator("#start_time").fill("12:00")
-        buyer.locator("#end_time").fill("13:00")
-        buyer.locator("#weeks").select_option("2")
-        fits(buyer)
-        expect(buyer.locator("#price")).to_have_value("0")
-        assert buyer.locator("#listingForm").evaluate("f => f.checkValidity()")
-        with buyer.expect_response(base + "/submit_listing") as response:
-            buyer.locator("#post-listing-submit").click()
-        assert response.value.status == 302, (response.value.status, errors)
-        expect(buyer).to_have_url(base + "/?type=seller")
-        expect(buyer.locator(".market-message.success")).to_contain_text("Posted 2 weekly listings")
-        expect(buyer.locator(".edit-button")).to_have_count(2)
-        fits(buyer)
+        weekly_donations(buyer, base, errors)
         browser.close()
         verify.assert_called_once_with("local-fixture", ANY, "test")
         gmail.assert_called_once_with()
@@ -443,8 +521,8 @@ def run():
     with app.app_context():
         assert SellerListing.query.filter_by(is_active=True).count() == 2
         donations = SellerListing.query.filter_by(price=0).order_by(SellerListing.date).all()
-        assert [(d.date, d.payment_methods) for d in donations] == [
-            ("2099-02-01", "None"), ("2099-02-08", "None")]
+        assert [(d.date, d.dining_hall, d.payment_methods) for d in donations] == [
+            ("2099-02-01", "Ferris", "None"), ("2099-02-08", "Ferris", "None")]
         assert [m.status for m in Meetup.query.order_by(Meetup.id)] == ["canceled", "completed"]
         assert not SellerListing.query.filter_by(price=8).one().is_active
     assert mail.call_count == 9, mail.call_count

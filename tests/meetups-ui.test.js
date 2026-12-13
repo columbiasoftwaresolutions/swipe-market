@@ -49,9 +49,11 @@ async function fixture(sandbox = false) {
   const card = new Element();
   Object.assign(card.dataset, {date: '2026-12-13', start: '13:00', end: '21:00',
     halls: 'Any', payment: 'Any', price: '9.50'});
-  const button = type => ({closest: () => card, dataset: {listingId: '31', listingType: type}});
+  const button = type => ({closest: () => card, textContent: type === 'seller' ? 'Request swipe' : 'Offer swipe',
+    dataset: {listingId: '31', listingType: type}});
+  const contact = button('seller');
   const state = {time: '2026-12-13T23:59:30Z', meetups: [], writes: [], fields, get,
-    card: card.dataset, dialog: get('#meetup-dialog'),
+    card: card.dataset, contact, dialog: get('#meetup-dialog'),
     messages: sandbox ? [] : undefined,
     submit: () => form.submit({preventDefault() {}}),
     find: label => get('#mu-active').find(label)};
@@ -61,7 +63,8 @@ async function fixture(sandbox = false) {
   const window = {};
   runInNewContext(script, {
     window, document: {querySelector: get, createElement: () => new Element(),
-      querySelectorAll: () => [button('seller')], addEventListener() {}, dispatchEvent() {}},
+      querySelectorAll: () => [contact], addEventListener() {}, dispatchEvent() {}},
+    sessionStorage: {setItem(key, value) { state.stored = {key, value: JSON.parse(value)}; }},
     Intl: {DateTimeFormat: Clock, NumberFormat: Intl.NumberFormat},
     Option: Element, CustomEvent: class {}, location: {pathname: '/', search: '?type=seller'},
     AbortController, setTimeout, clearTimeout, setInterval(fn) { state.poll = fn; },
@@ -87,6 +90,12 @@ async function fixture(sandbox = false) {
       }
       if (url === '/api/meetups/reply') {
         return {ok: true, json: () => ({success: true, ...state.reply})};
+      }
+      if (url.endsWith('/availability')) return {ok: true, json: () => ({success: true, listing: state.listing})};
+      if (url.endsWith('/block')) {
+        state.meetups = [];
+        state.messages = [];
+        return {ok: true, json: () => ({success: true})};
       }
       const meetup = state.result || {...body, id: 77, status: 'pending', is_owner: false};
       state.meetups = [meetup];
@@ -684,7 +693,7 @@ test('a stale read cannot undo acceptance, and cancellation removes the contact'
   await flush();
   assert(!ui.find('test@school.example'));
   assert.equal(ui.card.reserved, 'true', 'a partly completed swipe must not reappear');
-  assert.equal(ui.get('#mu-status').find('Refresh available listings').href, '/?type=seller');
+  assert.equal(ui.get('#mu-reload').href, '/?type=seller');
   assert.deepEqual(ui.writes.map(r => r.url), ['accept', 'arrive', 'complete', 'cancel']
     .map(action => '/api/meetups/77/' + action));
 });
@@ -788,6 +797,174 @@ test('a cancellation on another device offers a refresh without assuming new ava
   ui.meetups = [{...accepted, status: 'canceled'}];
   await ui.poll();
   assert.equal(ui.card.reserved, 'true');
-  assert.equal(ui.get('#mu-status').find('Refresh available listings').href, '/?type=seller');
+  assert.equal(ui.get('#mu-reload').href, '/?type=seller');
+  await ui.get('#mu-refresh').onclick();
+  assert.equal(ui.get('#mu-reload').href, '/?type=seller');
   assert(!ui.find('Cancel meetup'));
+});
+
+test('pending listing links to the correct request and restores its label after a decline', async () => {
+  const ui = await fixture();
+  const pending = demoMeeting({status: 'pending', can_report: false});
+  ui.meetups = [pending];
+  await ui.poll();
+  assert.equal(ui.contact.textContent, 'View request');
+  ui.open();
+  assert(ui.get('#mu-meetup-88').focused);
+  assert(!ui.dialog.open && !ui.writes.length);
+  ui.meetups = [{...pending, status: 'declined'}];
+  await ui.poll();
+  assert.equal(ui.contact.textContent, 'Request swipe');
+  assert.match(ui.get('#mu-status').textContent, /Request declined.*Ferris/);
+  const history = ui.get('#mu-history');
+  assert(history.open);
+  const tab = ui.get('#need-tab');
+  tab.getAttribute = () => 'false';
+  tab.click = () => { tab.clicked = true; };
+  history.querySelector('ul').find('Find another swipe').onclick();
+  assert(tab.clicked && ui.get('#market-results').focused);
+  assert.equal(ui.get('#market-hall').value, 'Ferris');
+});
+
+test('overlap warning follows the time without preventing submission', async () => {
+  const ui = await fixture();
+  ui.meetups = [demoMeeting({listing_id: 99, id: 101})];
+  await ui.poll();
+  ui.open();
+  assert.match(ui.get('#mu-overlap').textContent, /Ferris.*#101/);
+  ui.fields.time.value = '19:11';
+  ui.fields.time.input();
+  assert.equal(ui.get('#mu-overlap').textContent, '');
+  ui.fields.time.value = '19:10';
+  ui.fields.time.change();
+  ui.submit();
+  await flush();
+  assert.equal(ui.writes.length, 1);
+});
+
+test('check-in and confirmation deadlines cross midnight and the reporting deadline respects DST', async () => {
+  const ui = await fixture(true);
+  const m = demoMeeting({date: '2026-03-07', time: '23:50', at_utc: '2026-03-08T04:50:00Z',
+    sharing: sharingOff, can_check_in: false});
+  ui.meetups = [m];
+  await ui.poll();
+  assert(ui.find('Check-in opens Mar 7 at 11:35 PM ET.'));
+  assert(ui.find('Both must confirm by Mar 8 at 12:20 AM ET.'));
+  assert(ui.find('Report a problem through Mar 9 at 12:50 AM ET.'));
+  assert(ui.find('Once either of you checks in, neither can cancel.'));
+  assert(!ui.find('I’m here'));
+  ui.meetups = [{...m, can_check_in: true}];
+  await ui.poll();
+  const row = ui.get('#mu-active').children[0];
+  const primary = row.children.findIndex(el => el.find('I’m here'));
+  assert(primary >= 0 && primary < row.children.findIndex(el => el.find('Share email')));
+});
+
+test('expired proposals, missing arrivals and incomplete confirmations explain distinct next steps', async () => {
+  for (const [fields, reason] of [
+    [{was_accepted: false, can_report: false}, 'No reply in time'],
+    [{was_accepted: true, arrived: true}, 'Check-in window closed'],
+    [{was_accepted: true, arrived: true, other_arrived: true}, 'Missing confirmation']
+  ]) {
+    const ui = await fixture(true);
+    ui.meetups = [demoMeeting({status: fields.was_accepted ? 'accepted' : 'pending'})];
+    await ui.poll();
+    ui.meetups = [demoMeeting({...fields, status: 'expired'})];
+    await ui.poll();
+    const history = ui.get('#mu-history');
+    assert(history.open && ui.get('#mu-status').textContent.includes(reason));
+    assert.equal(!!history.querySelector('ul').find('Report a problem'), fields.was_accepted);
+    assert(!history.querySelector('ul').find('Mark complete'));
+  }
+});
+
+test('rescheduling checks current availability, prefills valid choices, and waits for submission', async () => {
+  const ui = await fixture();
+  const m = demoMeeting({status: 'canceled', can_report: false, hall: 'John Jay', payment: 'Cash'});
+  ui.meetups = [m];
+  ui.listing = {...ui.card, type: 'seller', id: 31, price: 11, start: '19:30'};
+  await ui.poll();
+  const history = ui.get('#mu-history').querySelector('ul');
+  await history.find('Choose another time').onclick();
+  assert(ui.dialog.open);
+  assert.equal(ui.fields.hall.value, 'John Jay');
+  assert.equal(ui.fields.time.value, '19:30');
+  assert.equal(ui.fields.payment.value, 'Cash');
+  assert.match(ui.get('#mu-summary').textContent, /\$11.00/);
+  assert.deepEqual(ui.writes, [{url: '/api/meetups/88/availability', body: {}}]);
+  ui.dialog.close();
+  ui.listing = {...ui.listing, halls: 'Ferris', payment: 'Venmo'};
+  await history.find('Choose another time').onclick();
+  assert.equal(ui.fields.hall.value, 'Ferris');
+  assert.equal(ui.fields.payment.value, 'Venmo');
+  ui.dialog.close();
+  ui.fail = true;
+  await history.find('Choose another time').onclick();
+  assert(!ui.dialog.open && ui.get('#mu-status').find('Find another swipe'));
+});
+
+test('blocking a match clears contacts even before a delayed inbox read', async () => {
+  const ui = await fixture(true);
+  ui.delivery = sampleDelivery;
+  ui.meetups = [demoMeeting({sharing: sharingOff, contact_email: 'student@example.edu'})];
+  ui.messages = [{subject: 'Shared', sms: 'student@example.edu'}];
+  await ui.poll();
+  assert(ui.find('student@example.edu'));
+  ui.find('Block this match').onclick();
+  ui.find('Go back').onclick();
+  assert(!ui.writes.length);
+  let release;
+  ui.waitRead = new Promise(resolve => { release = resolve; });
+  ui.find('Block this match').onclick();
+  await ui.find('Yes, block match').onclick();
+  assert(!ui.find('student@example.edu'));
+  assert(!ui.get('#mu-messages').find('student@example.edu'));
+  assert.deepEqual(ui.writes, [{url: '/api/meetups/88/block', body: {}}]);
+  release();
+  await flush();
+  ui.meetups = [demoMeeting({report_only: true, contact_email: 'student@example.edu'})];
+  await ui.poll();
+  assert(!ui.find('Block this match'));
+  assert(!ui.find('student@example.edu'));
+  assert(ui.find('Report a problem'));
+});
+
+test('simulated acknowledgment survives a fresh preview without restoring revoked details', async () => {
+  const ui = await fixture(true);
+  ui.delivery = {...sampleDelivery, sms: true};
+  ui.messages = [{meeting_id: 88, sms: 'Fresh preview'}];
+  ui.reply = {meeting_id: 88, acknowledgment: 'Sharing stopped.', reply: 'Old student@example.edu'};
+  await ui.poll();
+  await ui.get('#mu-check').onclick();
+  assert.equal(ui.get('#mu-response').textContent, 'Text · Sharing stopped.\nFresh preview');
+});
+
+test('reload carries the current filters once without changing long-term preferences', async () => {
+  const ui = await fixture();
+  ui.get('#market-feed').dataset.type = 'buyer';
+  ui.get('#market-sort').value = 'soonest';
+  ui.get('#market-date').value = 'today';
+  ui.get('#mu-reload').onclick();
+  assert.equal(ui.stored.key, 'swipe-market.resume-filters.v1');
+  const {ts, ...filter} = ui.stored.value;
+  assert(Number.isFinite(ts));
+  assert.deepEqual(filter, {type: 'buyer', hall: 'Ferris', date: 'today', payment: 'Venmo', sort: 'soonest'});
+});
+
+test('competing requests are grouped, and accepting one preserves the reservation receipt', async () => {
+  const ui = await fixture();
+  const first = demoMeeting({status: 'pending', can_report: false, is_owner: true});
+  const second = {...first, id: 89, time: '19:20'};
+  const separate = {...first, id: 90, listing_type: 'buyer', time: '19:15'};
+  ui.meetups = [first, separate, second];
+  await ui.poll();
+  const rows = ui.get('#mu-active').children;
+  assert.deepEqual(rows.map(row => row.id), ['mu-meetup-88', 'mu-meetup-89', 'mu-meetup-90']);
+  assert(rows[0].find('2 requests for the same listing (#31).'));
+  assert(rows[1].find('Reply by 7:20 PM ET. Accepting reserves this swipe and closes other requests for this listing.'));
+  assert(!rows[2].find('2 requests for the same listing (#31).'));
+  ui.result = {...first, status: 'accepted'};
+  await ui.find('Accept').onclick();
+  await flush();
+  assert.equal(ui.get('#mu-status').textContent, 'Meetup accepted. The swipe is reserved.');
 });

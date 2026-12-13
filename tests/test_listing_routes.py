@@ -1,8 +1,11 @@
 """End-to-end listing tests using only an isolated database and simulated sessions."""
 import os
+import re
 import unittest
+from html import unescape
 from unittest.mock import patch
 
+from sqlalchemy import event
 from sqlalchemy.exc import SQLAlchemyError
 
 os.environ.update(DATABASE_URL="sqlite:///:memory:", SECRET_KEY="test-only",
@@ -68,6 +71,56 @@ class ListingRoutes(unittest.TestCase):
             self.assertNotIn("jwt-decode", page)
             self.assertNotIn(self.email, page)
 
+    def test_expired_session_keeps_draft_until_student_resubmits(self):
+        draft = {**OFFER, "weeks": "2"}
+        with self.client.session_transaction(base_url=BASE) as session:
+            session.clear()
+
+        statements = []
+
+        def observe(conn, cursor, statement, *args):
+            statements.append(statement)
+
+        event.listen(db.engine, "before_cursor_execute", observe)
+        try:
+            response = self.post(draft, 401)
+        finally:
+            event.remove(db.engine, "before_cursor_execute", observe)
+        self.assertEqual(statements, [])
+        self.assertIn("no-store", response.headers["Cache-Control"])
+        page = " ".join(unescape(response.text).split())
+        self.assertIn("Sign in again to post. Your choices are still here.", page)
+        self.assertIn('id="expired-signin"', page)
+        self.assertIn('data-postback="true"', page)
+        self.assertIn('value="seller" required checked', page)
+        for value in draft["dining_hall[]"] + draft["payment_methods[]"]:
+            self.assertIn(f'value="{value}" checked', page)
+        for key in ("date", "start_time", "end_time", "price"):
+            self.assertRegex(page, fr'name="{key}"[^>]*value="{re.escape(draft[key])}"')
+        self.assertIn('<details id="repeat-listing" open>', page)
+        self.assertIn('value="2" selected', page)
+
+        with self.client.session_transaction(base_url=BASE) as session:
+            session.update(user_email=self.email, verified_email=self.email, user_id="fixture")
+        self.assertEqual(SellerListing.query.count(), 0)
+        self.assertEqual(BuyerListing.query.count(), 0)
+        posted = self.post(draft)
+        self.assertEqual(posted.location, "/?type=seller")
+        self.assertIn("Posted 2 weekly listings.", self.client.get(posted.location, base_url=BASE).text)
+        self.assertEqual(SellerListing.query.count(), 2)
+
+    def test_post_confirmation_matches_role_price_and_hall_and_appears_once(self):
+        for role, price, hall, message in (
+            ("buyer", "0", "Any", "Your free request for any hall is live."),
+            ("seller", "8.50", "Ferris", "Your $8.50 offer for Ferris is live."),
+        ):
+            with self.subTest(role=role):
+                posted = self.post({**OFFER, "listing_type": role, "price": price, "dining_hall[]": hall})
+                self.assertEqual(posted.location, f"/?type={role}")
+                page = self.client.get(posted.location, base_url=BASE)
+                self.assertIn(f'role="status">{message}</p>', page.text)
+                self.assertNotIn(message, self.client.get(posted.location, base_url=BASE).text)
+
     def test_series_independent_edits_paid_to_free_and_back(self):
         for kind, model in MODELS:
             with self.subTest(kind=kind):
@@ -107,6 +160,11 @@ class ListingRoutes(unittest.TestCase):
     def test_new_free_swipes_without_payment_fields(self):
         app.config["MEETUPS_ENABLED"] = False
         for kind, model in MODELS:
+            page = self.client.get("/post_listings?type=" + kind, base_url=BASE).text
+            self.assertIn('type="hidden" id="price" name="price" value="0"', page)
+            self.assertNotIn('name="payment_methods[]"', page)
+            self.assertNotIn('id="payment-terms"', page)
+            self.assertNotIn('id="free-swipe"', page)
             data = {**OFFER, "price": "0", "listing_type": kind}
             del data["payment_methods[]"]
             self.post(data)

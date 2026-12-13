@@ -162,6 +162,49 @@ def exercise():
             self.reply(self.owner, yes, "email")
             self.assertFalse(self.inbox(self.owner)["delivery"]["email"])
 
+        def test_yes_returns_current_actions_and_distinguishes_two_at_the_same_time(self):
+            pending = self.propose()
+            yes = self.challenge(self.reply(self.owner, "START"), "YES")
+            result = self.reply(self.owner, yes)
+            self.assertIn("Updates enabled", result["acknowledgment"])
+            self.assertIn(self.command(self.owner, pending, "ACCEPT"), result["commands"])
+            self.assertEqual(result["meeting_id"], pending)
+            accepted = self.accept(kind="buyer", cents=825)
+            yes = self.challenge(self.reply(self.owner, "START", "email"), "YES")
+            result = self.reply(self.owner, yes, "email")
+            self.assertIn(f"#{pending} Ferris", result["reply"])
+            self.assertIn("Seller $7.00 - Needs reply", result["reply"])
+            self.assertIn(f"#{accepted} Ferris", result["reply"])
+            self.assertIn("Buyer $8.25 - Check in", result["reply"])
+            self.assertEqual(len(result["commands"]), 2)
+            for command in result["commands"]:
+                target = self.reply(self.owner, command, "email")
+                self.assertIn(target["meeting_id"], (pending, accepted))
+                self.assertNotIn(self.guest, target["reply"])
+
+        def test_receipts_are_private_and_cancel_means_opt_out(self):
+            self.enable(self.owner, self.guest)
+            key = self.accept(hour="13:00")
+            waiting = self.reply(self.owner, "STATUS")
+            self.assertIn("12:45 PM ET", waiting["reply"])
+            self.assertIn("No reply needed", waiting["reply"])
+            self.assertIn("LEAVE cancels the meetup", waiting["reply"])
+            self.assertNotIn("Reply LEAVE", waiting["reply"])
+            confirm = self.challenge(self.send(self.owner, key, "SHARE EMAIL", "email"))
+            shared = self.reply(self.owner, confirm, "email")
+            self.assertIn("shared your email", shared["acknowledgment"])
+            self.assertNotIn("@", shared["acknowledgment"])
+            self.assertIn(self.owner, self.reply(self.guest, "STATUS")["reply"])
+            hidden = self.send(self.owner, key, "HIDE")
+            self.assertIn("Sharing stopped", hidden["reply"])
+            self.assertNotIn(self.owner, self.reply(self.guest, "STATUS")["reply"])
+            self.assertIn("immediately pauses", self.reply(self.owner, "HELP")["reply"])
+            self.reply(self.owner, "CANCEL")
+            self.assertFalse(self.inbox(self.owner)["delivery"]["sms"])
+            self.assertEqual(self.meeting(self.owner, key)["status"], "accepted")
+            self.send(self.owner, key, "LEAVE", "email")
+            self.assertEqual(self.meeting(self.owner, key)["status"], "canceled")
+
         def test_channel_enrollment_challenges_are_independent(self):
             sms = self.challenge(self.reply(self.owner, "START"), "YES")
             email = self.challenge(self.reply(self.owner, "START", "email"), "YES")
@@ -288,6 +331,85 @@ def exercise():
             for who in (self.guest, self.owner):
                 self.assertEqual(self.meeting(who, key)["status"], "completed")
                 self.assertEqual(self.post(who, f"/{key}/complete").status_code, 409)
+
+        def test_concurrent_checkins_and_confirmations_survive_refresh_on_both_channels(self):
+            self.enable(self.owner, self.guest)
+            key = self.accept()
+            first = self.command(self.owner, key, "HERE")
+            second = self.command(self.guest, key, "HERE", "email")
+            alt = self.command(self.owner, key, "HERE", "email")
+            waiting = self.reply(self.owner, first)
+            self.assertIn("No reply needed", waiting["reply"])
+            self.assertNotIn("Reply PROBLEM", waiting["reply"])
+            old_wait_code = waiting["commands"][0].split()[-1]
+            self.assertEqual(self.command(self.guest, key, "HERE", "email"), second)
+            self.assertFalse(self.reply(self.owner, alt, "email")["commands"])
+            self.assertFalse(self.reply(self.guest, second)["commands"])
+            self.assertFalse(self.reply(self.owner, second, "email")["commands"])
+            self.reply(self.guest, second, "email")
+            self.assertFalse(self.reply(self.guest, second, "email")["commands"])
+            self.assertFalse(self.reply(self.owner, "DONE " + old_wait_code)["commands"])
+
+            seller = self.challenge(self.send(self.owner, key, "DONE"))
+            buyer = self.challenge(self.send(self.guest, key, "DONE", "email"))
+            self.assertFalse(self.reply(self.owner, seller, "email")["commands"])
+            self.assertFalse(self.reply(self.owner, buyer, "email")["commands"])
+            self.assertFalse(self.meeting(self.owner, key)["completed"])
+            self.assertIn("You confirmed", self.reply(self.owner, seller)["reply"])
+            self.assertFalse(self.reply(self.owner, seller)["commands"])
+            self.assertEqual(self.meeting(self.guest, key)["status"], "accepted")
+            self.reply(self.guest, "STATUS", "email")
+            self.reply(self.guest, "STATUS")
+            self.assertIn("Both students confirmed", self.reply(self.guest, buyer, "email")["reply"])
+            self.assertFalse(self.reply(self.guest, buyer, "email")["commands"])
+            self.assertEqual(self.meeting(self.guest, key)["status"], "completed")
+
+        def test_done_issued_before_match_confirmed_stays_valid_but_cannot_repeat(self):
+            self.enable(self.owner, self.guest)
+            key = self.accept(kind="buyer")
+            self.send(self.owner, key, "HERE", "email")
+            self.send(self.guest, key, "HERE")
+            early = self.command(self.owner, key, "DONE", "email")
+            other = self.challenge(self.send(self.guest, key, "DONE"))
+            self.reply(self.guest, other)
+            self.assertEqual(self.command(self.owner, key, "DONE", "email"), early)
+            prompt = self.challenge(self.reply(self.owner, early, "email"))
+            self.assertFalse(self.reply(self.owner, early, "email")["commands"])
+            other_channel = self.challenge(self.send(self.owner, key, "DONE"))
+            self.reply(self.owner, prompt, "email")
+            self.assertEqual(self.meeting(self.guest, key)["status"], "completed")
+            self.assertFalse(self.reply(self.owner, other_channel)["commands"])
+
+        def test_changed_terms_and_expired_confirmations_stay_invalid(self):
+            self.enable(self.owner, self.guest)
+            key = self.accept()
+            self.send(self.owner, key, "HERE")
+            self.send(self.guest, key, "HERE", "email")
+            old = self.challenge(self.send(self.owner, key, "DONE"))
+            from staging import Meetup
+            db.session.get(Meetup, key).payment = "Cash"
+            db.session.commit()
+            self.assertFalse(self.reply(self.owner, old)["commands"])
+            fresh = self.challenge(self.send(self.owner, key, "DONE"))
+            self.now.return_value += timedelta(minutes=5)
+            self.assertFalse(self.reply(self.owner, fresh)["commands"])
+            self.assertFalse(self.meeting(self.owner, key)["completed"])
+
+        def test_opening_refreshes_early_code_without_extending_the_new_deadline(self):
+            self.enable(self.owner)
+            key = self.accept(hour="12:40")
+            old = self.command(self.owner, key, "LEAVE").split()[1]
+            self.now.return_value += timedelta(minutes=25)
+            here = self.command(self.owner, key, "HERE")
+            self.assertNotEqual(here, "HERE " + old)
+            self.assertFalse(self.reply(self.owner, "HERE " + old)["commands"])
+            self.now.return_value += timedelta(minutes=29)
+            self.assertEqual(self.command(self.owner, key, "HERE"), here)
+            self.now.return_value += timedelta(minutes=1)
+            self.assertFalse(self.reply(self.owner, here)["commands"])
+            self.assertFalse(self.meeting(self.owner, key)["arrived"])
+            self.send(self.owner, key, "HERE")
+            self.assertTrue(self.meeting(self.owner, key)["arrived"])
 
         def test_problem_freezes_pending_confirmation_and_hides_shared_contact(self):
             self.enable(self.owner, self.guest)
@@ -659,5 +781,31 @@ def callbacks():
             assert not read()["meetups"][0]["sharing"]["email"]
             assert not read()["delivery"]["email"]
             assert not any(c.args[:2] == (buyer, "email") for c in send.call_args_list[after_stop:])
+
+            # Capture both sides before either acts. Every change also renders
+            # an outbound update to the match through the real staging queue.
+            def current(address, channel, verb):
+                return re.search(rf"\b{verb} [A-Z2-9]{{8}}\b", latest(address, channel)).group()
+
+            hook("email", "START")
+            hook("email", current(buyer, "email", "YES"))
+            buyer_here = current(buyer, "email", "HERE")
+            hook("sms", "STATUS")
+            seller_here = current(seller, "sms", "HERE")
+            hook("sms", seller_here)
+            hook("email", buyer_here)
+            seller_done = current(seller, "sms", "DONE")
+            buyer_done = current(buyer, "email", "DONE")
+            hook("sms", seller_done)
+            hook("email", buyer_done)
+            seller_confirm = current(seller, "sms", "CONFIRM")
+            buyer_confirm = current(buyer, "email", "CONFIRM")
+            hook("email", buyer_confirm)
+            assert read()["meetups"][0]["status"] == "accepted"
+            hook("sms", seller_confirm)
+            assert read()["meetups"][0]["status"] == "completed"
+            for address, channel in ((seller, "sms"), (buyer, "email")):
+                assert "Both students confirmed" in latest(address, channel)
+                assert buyer not in latest(address, channel)
             assert all(c.args[:2] in ((seller, "sms"), (buyer, "email")) for c in send.call_args_list)
         network.assert_not_called()
