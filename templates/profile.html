@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html>
+<html lang="en">
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
@@ -7,7 +7,7 @@
     <link rel="stylesheet" href="../static/header.css">
     <link rel="stylesheet" href="../static/general.css">
     <link rel="stylesheet" href="../static/swipemarket.css">
-    <link rel="stylesheet" href="../static/phonestyles.css">  
+    <link rel="stylesheet" href="../static/phonestyles.css">
     <link rel="stylesheet" href="../static/intermediate.css">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
@@ -19,31 +19,9 @@
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Poppins:ital,wght@0,100;0,200;0,300;0,400;0,500;0,600;0,700;0,800;0,900;1,100;1,200;1,300;1,400;1,500;1,600;1,700;1,800;1,900&display=swap" rel="stylesheet">
-    <script>
-    ;(function(){
-      const saved = [];
-      const orig = document.addEventListener;
-      // override addEventListener
-      document.addEventListener = function(type, fn, opts) {
-        if (type === 'DOMContentLoaded') {
-          saved.push(fn);
-        } else {
-          orig.call(this, type, fn, opts);
-        }
-      };
-      // install one real listener
-      orig.call(document, 'DOMContentLoaded', () => {
-        saved.forEach(fn => {
-          try { fn() } catch(e) { console.error(e) }
-        });
-      });
-    })();
-    </script>
     <!-- Google tag (gtag.js) -->
     <script async src="https://www.googletagmanager.com/gtag/js?id=G-D26R1LF247"></script>
-    <script src="https://accounts.google.com/gsi/client" async defer></script>
-    <div id="g_id_onload" data-client_id="362313378422-s5g6ki5lkph6vaeoad93lfirrtugvnfl.apps.googleusercontent.com" data-callback="handleCredentialResponse" data-auto_prompt="false">
-    </div>
+
     <script>
       window.dataLayer = window.dataLayer || [];
       function gtag(){dataLayer.push(arguments);}
@@ -51,6 +29,9 @@
       gtag('config', 'G-D26R1LF247');
     </script>
     <style>
+      #g_id_signin { display: block; }
+      #profile-icon { border: none; color: #235ec9; background: #eef4ff; border-radius: 50%;
+        width: 44px; height: 44px; cursor: pointer; font-size: 18px; }
       .profile-container {
         max-width: 600px;
         margin: 40px auto;
@@ -59,30 +40,30 @@
         border-radius: 8px;
         box-shadow: 0 2px 10px rgba(0,0,0,0.1);
       }
-      
+
       .profile-form {
         display: flex;
         flex-direction: column;
         gap: 20px;
       }
-      
+
       .profile-form div {
         display: flex;
         flex-direction: column;
       }
-      
+
       .profile-form label {
         margin-bottom: 5px;
         font-weight: 500;
       }
-      
+
       .profile-form input {
         padding: 10px;
         border: 1px solid #ddd;
         border-radius: 4px;
         font-size: 16px;
       }
-      
+
       .profile-form button {
         padding: 12px;
         background-color: #4285f4;
@@ -93,11 +74,11 @@
         cursor: pointer;
         transition: background-color 0.3s;
       }
-      
+
       .profile-form button:hover {
         background-color: #3367d6;
       }
-      
+
       .success-message {
         color: green;
         background-color: #e8f5e9;
@@ -106,7 +87,7 @@
         margin-bottom: 20px;
         display: none;
       }
-      
+
       .error-message {
         color: red;
         background-color: #ffebee;
@@ -127,8 +108,10 @@
     gtag('config', 'G-V549ZYC27J');
   </script>
   <body>
+    <div id="g_id_onload" data-client_id="362313378422-s5g6ki5lkph6vaeoad93lfirrtugvnfl.apps.googleusercontent.com" data-callback="handleCredentialResponse" data-auto_prompt="false">
+    </div>
     <main>
-      <p id="output"></p>
+      {% include 'account.html' %}
       <div class="top">
         <div class="top-left">
           <div id="current-time"></div>
@@ -142,7 +125,7 @@
             <div id="g_id_signin" class="g_id_signin" data-type="standard"></div>
           </div>
           <div id="profile-menu" class="profile-menu">
-            <img id="profile-icon" src="" alt="Profile" />
+            <button type="button" id="profile-icon" aria-label="Profile" aria-expanded="false" aria-controls="profile-dropdown">Me</button>
             <div id="profile-dropdown" class="profile-dropdown">
               <button onclick="handleSignOut()">Sign Out</button>
             </div>
@@ -150,9 +133,9 @@
         </div>
       </div>
       <header class="header" id="index-header">
-        <a href="/profile">Your Profile</a> 
+        <a href="/profile">Your Profile</a>
       </header>
-      
+
       <div class="profile-container">
         <div id="success-message" class="success-message">
           Profile updated successfully!
@@ -160,7 +143,7 @@
         <div id="error-message" class="error-message">
           Error updating profile.
         </div>
-        
+
         <div class="profile-form">
           <div>
             <label for="email">Email</label>
@@ -168,17 +151,17 @@
           </div>
           <div>
             <label for="name">Display Name</label>
-            <input type="text" id="name" name="name" placeholder="Your name">
+            <input type="text" maxlength="100" id="name" name="name" placeholder="Your name">
           </div>
           <div>
-            <label for="phone">Phone Number</label>
-            <input type="tel" id="phone" name="phone" placeholder="Your phone number">
+            <label for="phone">Phone (private, optional)</label>
+            <input type="tel" maxlength="50" id="phone" name="phone" placeholder="Your phone number">
           </div>
           <div>
-            <button id="save-profile" type="button">Save Changes</button>
+            <button id="save-profile" type="button" disabled>Save Changes</button>
           </div>
         </div>
-        
+
         <!-- Block User Section -->
         <div class="profile-form" style="margin-top: 40px; border-top: 1px solid #eee; padding-top: 20px;">
           <div style="display: flex; flex-direction: column;">
@@ -195,13 +178,11 @@
           </div>
         </div>
       </div>
-      
+
       <div class="footer"><p></p></div>
     </main>
-    <script src="https://cdn.jsdelivr.net/npm/jwt-decode@3.1.2/build/jwt-decode.min.js"></script>
     <script src="../static/functions.js" type="text/javascript"></script>
-    <script src="../static/signin.js" type="text/javascript"></script>
-    <script src="../static/forms.js" type="text/javascript"></script>
+    <script src="https://accounts.google.com/gsi/client" async defer></script>
     <script src="../static/profile.js" type="text/javascript"></script>
   </body>
-</html> 
+</html>

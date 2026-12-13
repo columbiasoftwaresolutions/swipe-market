@@ -1,248 +1,204 @@
 <!DOCTYPE html>
-<html>
+<html lang="en">
   <head>
-    <meta charset="UTF-8" />
-    <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Swipe Market</title>
-    <link rel="stylesheet" href="../static/header.css">
-    <link rel="stylesheet" href="../static/general.css">
-    <link rel="stylesheet" href="../static/swipemarket.css">
-    <link rel="stylesheet" href="../static/intermediate.css"> 
-    <link rel="stylesheet" href="../static/phonestyles.css">
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Swipe Market | Columbia &amp; Barnard meal swipes</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='market.css') }}">
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Inconsolata:wght@200..900&family=Open+Sans:ital,wght@0,300..800;1,300..800&display=swap" rel="stylesheet">
-    <link href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.0.0-beta3/css/all.min.css" rel="stylesheet">
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Inter:ital,opsz,wght@0,14..32,100..900;1,14..32,100..900&display=swap" rel="stylesheet">
-    <link rel="preconnect" href="https://fonts.googleapis.com">
-    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-    <link href="https://fonts.googleapis.com/css2?family=Poppins:ital,wght@0,100;0,200;0,300;0,400;0,500;0,600;0,700;0,800;0,900;1,100;1,200;1,300;1,400;1,500;1,600;1,700;1,800;1,900&display=swap" rel="stylesheet">
-    <script>
-    ;(function(){
-      const saved = [];
-      const orig = document.addEventListener;
-      // override addEventListener
-      document.addEventListener = function(type, fn, opts) {
-        if (type === 'DOMContentLoaded') {
-          saved.push(fn);
-        } else {
-          orig.call(this, type, fn, opts);
-        }
-      };
-      // install one real listener
-      orig.call(document, 'DOMContentLoaded', () => {
-        saved.forEach(fn => {
-          try { fn() } catch(e) { console.error(e) }
-        });
-      });
-    })();
-    </script>
-    <!-- Google tag (gtag.js) -->
+    <link href="https://fonts.googleapis.com/css2?family=Poppins:wght@600;700&display=swap" rel="stylesheet">
     <script async src="https://www.googletagmanager.com/gtag/js?id=G-D26R1LF247"></script>
-    <script src="https://accounts.google.com/gsi/client" async defer></script>
-    <div id="g_id_onload" data-client_id="362313378422-s5g6ki5lkph6vaeoad93lfirrtugvnfl.apps.googleusercontent.com" data-callback="handleCredentialResponse" data-auto_prompt="false">
-    </div>
     <script>
       window.dataLayer = window.dataLayer || [];
       function gtag(){dataLayer.push(arguments);}
       gtag('js', new Date());
       gtag('config', 'G-D26R1LF247');
-    </script>
-    <!-- Google tag (gtag.js) -->
-    <script async src="https://www.googletagmanager.com/gtag/js?id=G-KYKNSBQPLJ"></script>
-    <script>
-      window.dataLayer = window.dataLayer || [];
-      function gtag(){dataLayer.push(arguments);}
-      gtag('js', new Date());
-
       gtag('config', 'G-KYKNSBQPLJ');
+      gtag('config', 'G-V549ZYC27J');
     </script>
-    <style>
-      .soft-bold {
-        font-weight: 550;
-      }
-    </style>
   </head>
-  <!-- Google tag (gtag.js) -->
-  <script async src="https://www.googletagmanager.com/gtag/js?id=G-V549ZYC27J"></script>
-  <script>
-    window.dataLayer = window.dataLayer || [];
-    function gtag(){dataLayer.push(arguments);}
-    gtag('js', new Date());
-
-    gtag('config', 'G-V549ZYC27J');
-  </script>
   <body>
-    <main>
-      <p id="output"></p>
-      <div class="top">
-        <div class="top-left">
-          <div id="current-time"></div>
-        </div>
-        <div class="top-right">
-          <a href="https://forms.gle/7M3JpiJ9RoapZmxF6" target="blank" class="feedback">
-            Feedback
-          </a>
+    <div id="g_id_onload" data-client_id="362313378422-s5g6ki5lkph6vaeoad93lfirrtugvnfl.apps.googleusercontent.com"
+         data-callback="handleCredentialResponse" data-auto_prompt="false"></div>
+    <header class="market-header">
+      <div class="market-nav">
+        <h1><a class="market-logo" href="/">Swipe Market
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M2 3h3l3 13h12l2-9H6M10 11h8"/><circle cx="10" cy="20" r="1"/><circle cx="19" cy="20" r="1"/>
+          </svg>
+        </a></h1>
+        <button type="button" id="howItWorksButton" class="market-link" aria-haspopup="dialog">How it works</button>
+        <div class="market-account">
           <div class="signin-container">
             <div id="g_id_signin" class="g_id_signin" data-type="standard"></div>
           </div>
           <div id="profile-menu" class="profile-menu">
-            <img id="profile-icon" src="" alt="Profile"/>
+            <button type="button" id="profile-icon" aria-label="Profile" aria-expanded="false" aria-controls="profile-dropdown">Me</button>
             <div id="profile-dropdown" class="profile-dropdown">
               <a href="/profile" class="dropdown-item">Profile</a>
-              <button onclick="handleSignOut()">Sign Out</button>
+              <button type="button" onclick="handleSignOut()">Sign out</button>
             </div>
           </div>
         </div>
+        <a href="/post_listings" class="market-post" id="postListingsButton">
+          <span aria-hidden="true">+</span> Post listing
+        </a>
       </div>
-      <header class="header" id="index-header">
-        <a href="/">Swipe Market &#128722;</a> 
-      </header>
-      <div class="subheading">Marketplace for Columbia meal swipe exchanges</div>
-      <div class="sell-button-container">
-        <a href="/post_listings" class="post-button" id="postListingsButton">Post Listing</a>
-        <button type="button" class="how-it-works-button" id="howItWorksButton">How It Works</button>
-      </div>
-      <div class="how-it-works-popup" id="howItWorksPopup">
-        <div class="how-it-works-content">
-          <p style="line-height: 1.6; text-align: justify;">
-            <p>
-              <span class="soft-bold">Swipe Market is an online marketplace that connects students 
-              who want to buy, sell, and donate meal swipes.</span>
-            </p>
-            <ul>
-              <li>
-                Browse Listings: if you see a swipe below that you'd like to buy or sell, 
-                click the "get swiped in" or "swipe them in" button to be 
-                automatically put in touch with the person who posted it.
-              </li>
-              <li>
-                Post Listing: if you'd like to add a listing to one of the tables 
-                below, click the "post listing" button and fill out the form. 
-                Potential buyers/sellers will then be able to request an email 
-                putting them in touch with you. <span class="soft-bold">Your personal information will 
-                not be visible on the website; it will only be given over email 
-                to those who ask to contact you.</span>
-              </li>
-              <li>
-                Listings automatically expire once the end time has passed 
-                but you can edit and delete them at any time before then.
-              </li>
-            </ul>
-            <p>
-              Once we send an email connecting you to your buyer/seller, 
-              it's up to you to coordinate a meeting and exchange payment 
-              details. Good luck!
-            </p>
-          </p>
+    </header>
+    <main class="market-main">
+      {% include 'account.html' %}
+      {% for category, message in get_flashed_messages(with_categories=true) %}
+        <p class="market-message {{ category }}" role="{{ 'alert' if category == 'error' else 'status' }}">{{ message }}</p>
+      {% endfor %}
+      {% if meetups_enabled and current_user_email %}
+        {% include 'meetups.html' %}
+      {% endif %}
+      <section id="market-feed" data-type="seller" aria-label="Meal swipes">
+        <div class="market-controls">
+          <div class="market-tabs" role="tablist" aria-label="What would you like to do?">
+            <button type="button" role="tab" id="need-tab" aria-selected="true" aria-controls="market-results" data-type="seller">I need a swipe</button>
+            <button type="button" role="tab" id="have-tab" aria-selected="false" aria-controls="market-results" data-type="buyer" tabindex="-1">I have a swipe</button>
+          </div>
+          <div class="market-filters">
+            <label>Dining hall
+              <select id="market-hall">
+                <option value="Any">Any hall</option>
+                {% for hall in DINING_HALLS if hall != 'Any' %}
+                  <option>{{ hall }}</option>
+                {% endfor %}
+              </select>
+            </label>
+            <label>When
+              <select id="market-date">
+                <option value="all">All dates</option>
+                <option value="now">Available now</option>
+                <option value="today">Today</option>
+                <option value="tomorrow">Tomorrow</option>
+              </select>
+            </label>
+            <label>Payment
+              <select id="market-payment">
+                <option value="Any">Any method</option>
+                <option value="Free">Free only</option>
+                {% for method in PAYMENT_METHODS if method not in ('Any', 'Free') %}
+                  <option>{{ method }}</option>
+                {% endfor %}
+              </select>
+            </label>
+            <label>Sort by
+              <select id="market-sort">
+                <option value="price" id="price-sort-label">Lowest price</option>
+                <option value="soonest">Soonest</option>
+              </select>
+            </label>
+          </div>
+          <div class="market-settings">
+            <label><input type="checkbox" id="market-remember"> Remember filters on this device</label>
+            <button id="market-reset" type="button" class="market-link">Clear filters</button>
+          </div>
+          <span id="market-storage-error" role="status"></span>
+          {% if alerts_enabled and current_user_email %}
+            {% include 'alerts.html' %}
+          {% endif %}
         </div>
-      </div>
-      <div class="tables-container">
-      <table id="buy-table">
-        <caption>
-          <span style="font-size: 24px;">Buy a Swipe</span>
-          <!--<a href="#sell-table" class="switch-table">Next Table &gt</a>-->
-        </caption>
-        <thead>
-          <tr>
-            <th>Dining Hall(s)</th>
-            <th>Date</th>
-            <th>Time</th>
-            <th>You'll Pay</th>
-            <th>Payment Methods</th>
-            <th>Contact Seller</th>
-          </tr>
-        </thead>
-        <tbody>
-          {% for listing in seller_listings %}
-          <tr>
-            <td>{{ listing.dining_hall }}</td>
-            <td>{{ listing.date }}</td>
-            <td>{{ listing.start_time }} - {{ listing.end_time }}</td>
-            <td>${{ "%.2f"|format(listing.price if listing.price is not none else 0) }}</td>
-            <td>{{ listing.payment_methods }}</td>
-            <td>
-              <button type="button" class="contact-button" 
-                      data-listing-id="{{ listing.id }}" 
-                      data-listing-type="seller" 
-                      onclick="openForm(this)">Get Swiped In</button>
-              <!--delete button that only appears to poster-->
-              <div class="listing-actions" data-is-owner="{{ 'true' if current_user_email and listing.user.email.lower() == current_user_email.lower() else 'false' }}">
-                <button onclick="deleteListing('{{ listing.id }}', 'seller')" class="delete-button">X</button>
-                <button onclick="editListing('{{ listing.id }}', 'seller')" class="edit-button">Edit</button>
-              </div>
-            </td>
-          </tr>
-          {% else %}
-          <tr>
-            <td colspan="6">Nothing available now - check back soon or post your own listing</td>
-          </tr>
-          {% endfor %}
-        </tbody>
-      </table>
-      <table id="sell-table">
-        <caption>
-          <span style="font-size: 24px;">Sell a Swipe</span>
-          <!--<a href="#buy-table" class="switch-table">&lt Previous Table</a>-->
-        </caption>
-        <thead>
-          <tr>
-            <th>Dining Hall(s)</th>
-            <th>Date</th>
-            <th>Time</th>
-            <th>You'll Earn</th>
-            <th>Payment Methods</th>
-            <th>Contact Buyer</th>
-          </tr>
-        </thead>
-        <tbody>
-          {% for listing in buyer_listings %}
-          <tr>
-            <td>{{ listing.dining_hall }}</td>
-            <td>{{ listing.date }}</td>
-            <td>{{ listing.start_time }} - {{ listing.end_time }}</td>
-            <td>${{ "%.2f"|format(listing.price if listing.price is not none else 0) }}</td>
-            <td>{{ listing.payment_methods }}</td>
-            <td>
-              <button type="button" class="contact-button" data-listing-id="{{ listing.id }}" data-listing-type="buyer" onclick="openForm(this)">Swipe Them In</button>
-              <div class="listing-actions" data-is-owner="{{ 'true' if current_user_email and listing.user.email.lower() == current_user_email.lower() else 'false' }}">
-              <button onclick="deleteListing('{{ listing.id }}', 'buyer')" class="delete-button">X</button>
-              <button onclick="editListing('{{ listing.id }}', 'buyer')" class="edit-button">Edit</button>
-              </div>
-            </td>
-          </tr>
-          {% else %}
-          <tr>
-            <td colspan="6">Nothing available now - check back soon or post your own listing</td>
-          </tr>
-          {% endfor %}
-        </tbody>
-      </table>
-    </div>
-    <div class="form-popup" id="myForm">
+        <div role="tabpanel" id="market-results" aria-labelledby="need-tab" tabindex="0">
+          <div class="market-summary">
+            <span id="market-count" role="status"></span>
+            <span>All times Eastern</span>
+          </div>
+          <noscript>Enable JavaScript to filter listings, sign in and contact other students.</noscript>
+          <p id="market-unavailable" class="market-message" role="status" hidden>This listing is no longer available. Check the other listings below.</p>
+          <div id="market-list">
+            {% for kind, listings in [('seller', seller_listings), ('buyer', buyer_listings)] %}
+              {% for listing in listings %}
+                {% set own = current_user_email and listing.user.email.lower() == current_user_email.lower() %}
+                {% set free = listing.price == 0 %}
+                {% set completed = completed_counts.get(listing.user_id, 0) if completed_counts else 0 %}
+                <div class="market-card" id="listing-{{ kind }}-{{ listing.id }}" data-type="{{ kind }}" data-date="{{ listing.date }}"
+                     data-start="{{ listing.start_time }}" data-end="{{ listing.end_time }}"
+                     data-halls="{{ listing.dining_hall }}" data-payment="{{ listing.payment_methods }}"
+                     data-price="{{ listing.price }}">
+                  <h2 class="market-day">{{ listing.date }}</h2>
+                  <article class="market-row">
+                    <div class="market-details">
+                      <h3>
+                        <span class="market-price">{{ 'Free' if free else '$%.2f'|format(listing.price) }}</span>
+                        <span class="market-halls">{{ 'Any dining hall' if listing.dining_hall == 'Any' else listing.dining_hall }}</span>
+                      </h3>
+                      <div class="market-time">
+                        <span class="market-now" hidden>Now</span>
+                        <span class="market-range">{{ listing.start_time }} – {{ listing.end_time }}</span>
+                      </div>
+                      <div class="market-methods">{{ 'No payment needed' if free else ('Any payment method' if listing.payment_methods == 'Any' else listing.payment_methods) }}</div>
+                      {% if completed > 0 %}
+                        <span class="market-history">{{ completed }} confirmed exchange{{ 's' if completed != 1 }}</span>
+                      {% endif %}
+                    </div>
+                    <div class="market-actions">
+                      <button type="button" class="contact-button" data-listing-id="{{ listing.id }}" data-listing-type="{{ kind }}"
+                              {% if own %}style="display:none"{% endif %}>
+                        {% if meetups_enabled %}
+                          {{ 'Request swipe' if kind == 'seller' else 'Offer swipe' }}
+                        {% else %}
+                          {{ 'Contact seller' if kind == 'seller' else 'Contact buyer' }}
+                        {% endif %}
+                      </button>
+                      <div class="listing-actions" data-is-owner="{{ 'true' if own else 'false' }}">
+                        {% if own %}
+                          <button type="button" onclick="editListing('{{ listing.id }}', '{{ kind }}')" class="edit-button">Edit</button>
+                          <button type="button" onclick="deleteListing('{{ listing.id }}', '{{ kind }}')" class="delete-button">Delete</button>
+                        {% endif %}
+                      </div>
+                    </div>
+                  </article>
+                </div>
+              {% endfor %}
+            {% endfor %}
+          </div>
+          <div id="market-empty" hidden>
+            <h2>No matching swipes</h2>
+            <p id="market-empty-copy"></p>
+            <a href="/post_listings?type=buyer" id="market-empty-post" class="market-post">Post a request</a>
+          </div>
+        </div>
+      </section>
+      <footer class="market-footer">
+        <span id="current-time"></span>
+        <a href="https://forms.gle/7M3JpiJ9RoapZmxF6" target="_blank" rel="noopener noreferrer">Give feedback</a>
+      </footer>
+    </main>
+
+    <dialog id="howItWorksPopup" class="market-dialog" aria-labelledby="market-help-title">
+      <h2 id="market-help-title">How Swipe Market works</h2>
+      <p>Use your Columbia or Barnard account to buy, sell or donate a meal swipe.</p>
+      <ol>
+        <li>Select <strong>I need a swipe</strong> to find someone to swipe you in, or <strong>I have a swipe</strong> to find a student looking for one.</li>
+        <li>Choose a hall, time and payment method. A listing marked “Any” includes your choice.</li>
+        {% if meetups_enabled %}
+          <li>Propose a meetup. Wait for the other student to accept before heading to the dining hall.</li>
+        {% else %}
+          <li>Contact the other student by email to agree on where and when to meet. Confirming shares your display name and school email.</li>
+        {% endif %}
+      </ol>
+      <p>Can't find a match? Post your own listing. You can edit or remove it before it expires.</p>
+      <form method="dialog"><button class="market-post">Got it</button></form>
+    </dialog>
+    <dialog id="myForm" class="market-dialog" aria-labelledby="contact-title">
       <form action="/send_connection_email" method="POST" class="form-container">
         <input type="hidden" name="listing_id" id="listing_id" value="">
         <input type="hidden" name="listing_type" id="listing_type" value="">
-        <input type="hidden" name="sender_name" id="sender_name" value="">
-        <input type="hidden" name="sender_email" id="sender_email" value="">
-        <div>Click "Confirm" to receive an email putting you in touch with the person who posted this swipe.
+        <h2 id="contact-title">Contact this student</h2>
+        <div id="contact-details"></div>
+        <p id="contact-copy">We'll introduce you both by email. Only your display name and university email will be shared.</p>
+        <div class="market-confirm">
+          <button type="button" class="btn cancel" onclick="closeForm()">Cancel</button>
+          <button type="submit" class="btn market-post" id="contact-submit">Confirm</button>
         </div>
-        <button type="submit" class="btn">Confirm</button>
-        <button type="button" class="btn cancel" onclick="closeForm()">Cancel</button>
       </form>
-    </div>
-    <div class="footer"><p></p></div>
-    </main>
-    <script src="https://cdn.jsdelivr.net/npm/jwt-decode@3.1.2/build/jwt-decode.min.js"></script>
-    <script src="../static/functions.js" type="text/javascript"></script>
-    <script src="../static/signin.js" type="text/javascript"></script>
-    <script src="../static/forms.js" type="text/javascript"></script>
-    <div id="popup" class="form-popup">
-        <div class="form-container">
-            <p id="popup-message">Connection email sent! Check your inbox.</p>
-        </div>
-    </div>
+    </dialog>
+    <script src="{{ url_for('static', filename='functions.js') }}"></script>
+    <script src="https://accounts.google.com/gsi/client" async defer></script>
+    <script src="{{ url_for('static', filename='market.js') }}"></script>
   </body>
 </html>

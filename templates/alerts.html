@@ -1,0 +1,13 @@
+<link rel="stylesheet" href="{{ url_for('static', filename='alerts.css') }}">
+<details id="match-alert">
+  <summary id="match-alert-title">Email me about a new match</summary>
+  <p id="match-alert-status" role="status"></p>
+  <p id="match-alert-choice"></p>
+  <p>One email to your university account for the next matching post. Expires after 24 hours or at midnight for today’s listings.</p>
+  <div>
+    <button type="button" id="match-alert-save" disabled>Set alert</button>
+    <button type="button" id="match-alert-cancel" hidden>Cancel alert</button>
+  </div>
+  <p id="match-alert-error" role="alert"></p>
+</details>
+<script src="{{ url_for('static', filename='alerts.js') }}"></script>

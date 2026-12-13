@@ -1,0 +1,13 @@
+<link rel="stylesheet" href="/static/account.css">
+<p hidden id="account-notice" role="status"></p>
+<dialog id="welcome" aria-labelledby="welcome-heading">
+  <form id="welcome-form">
+    <h2 id="welcome-heading">Welcome to Swipe Market</h2>
+    <label for="display-name">What should other students call you?</label>
+    <input id="display-name" name="name" maxlength="100" autocomplete="given-name" required autofocus>
+    <p>Your phone number stays private.</p>
+    <p role="alert" id="welcome-error"></p>
+    <button type="button" onclick="handleSignOut()">Sign out</button>
+    <button type="submit" id="welcome-save">Continue</button>
+  </form>
+</dialog>
