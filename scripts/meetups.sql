@@ -17,6 +17,9 @@ CREATE TABLE swipe_meetup (
     requester_arrived boolean NOT NULL,
     owner_completed boolean NOT NULL,
     requester_completed boolean NOT NULL,
+    owner_issue varchar(16) CHECK (owner_issue IN ('no_show','no_payment','no_swipe','advance_payment','no_exchange')),
+    requester_issue varchar(16) CHECK (requester_issue IN ('no_show','no_payment','no_swipe','advance_payment','no_exchange')),
+    CHECK ((owner_issue IS NULL AND requester_issue IS NULL) OR (price > 0 AND status = 'accepted')),
     CHECK (owner_id <> requester_id)
 );
 CREATE INDEX ix_swipe_meetup_owner_id ON swipe_meetup (owner_id);

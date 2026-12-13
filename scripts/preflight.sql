@@ -41,7 +41,8 @@ BEGIN
                                'owner_id integer', 'requester_id integer', 'at_utc timestamp without time zone',
                                'hall character varying(50)', 'payment character varying(30)', 'price double precision',
                                'status character varying(10)', 'owner_arrived boolean', 'requester_arrived boolean',
-                               'owner_completed boolean', 'requester_completed boolean'])
+                               'owner_completed boolean', 'requester_completed boolean',
+                               'owner_issue character varying(16)?', 'requester_issue character varying(16)?'])
     ) AS required(tab, fields) LOOP
         rel := to_regclass(format('public.%I', spec.tab));
         IF rel IS NULL AND spec.tab IN ('swipe_alert', 'swipe_meetup') THEN
@@ -65,10 +66,12 @@ BEGIN
         IF spec.tab IN ('swipe_alert', 'swipe_meetup') AND EXISTS (
             SELECT 1 FROM pg_attribute a
             WHERE a.attrelid = rel AND NOT a.attisdropped AND
-                a.attname IN ('listing_type', 'price', 'status', 'owner_id', 'requester_id')
+                a.attname IN ('listing_type', 'price', 'status', 'owner_id', 'requester_id',
+                              'owner_issue', 'requester_issue')
                 AND NOT EXISTS (
                     SELECT 1 FROM pg_constraint c WHERE c.conrelid = rel AND c.contype = 'c'
                     AND c.convalidated AND a.attnum = ANY(c.conkey)
+                    AND (a.attname IN ('owner_id', 'requester_id') OR cardinality(c.conkey) = 1)
                 )
         ) THEN
             RAISE EXCEPTION 'Missing or unvalidated check constraint on %', spec.tab;
