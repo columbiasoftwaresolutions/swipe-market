@@ -1,0 +1,38 @@
+name: Marketplace tests
+on:
+  push:
+    branches: [feature/swipe-market-experience]
+  pull_request:
+    branches: [main]
+permissions:
+  contents: read
+jobs:
+  marketplace:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - name: Install test dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y postgresql postgresql-client libpq-dev
+          python -m pip install -r requirements.txt playwright
+      - name: SQLite and UI tests
+        run: |
+          python -m unittest discover -s tests -v
+          node --test tests/*.test.js
+      - name: PostgreSQL backup, restore, migrations and concurrency
+        run: PATH="$(pg_config --bindir):$PATH" python tests/run_postgres.py
+      - name: Browser flows with test data
+        if: success() || failure()
+        run: |
+          python -m playwright install --with-deps chromium
+          python tests/browser_smoke.py
