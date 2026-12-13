@@ -2,10 +2,13 @@
   'use strict';
   const get = suffix => document.getElementById('match-alert-' + suffix);
   const save = get('save'), cancel = get('cancel');
+  const panel = document.getElementById('match-alert');
+  const sandbox = panel.dataset.sandbox === '1';
+  const title = get('title').textContent;
   const describe = ({type, hall, payment}, when) => [
     type === 'seller' ? 'Offers' : 'Requests',
     hall === 'Any' ? 'Any hall' : hall,
-    payment === 'Any' ? 'Any payment' : payment,
+    sandbox ? (payment === 'Free' ? 'Free only' : 'All prices') : payment === 'Any' ? 'Any payment' : payment,
     when,
   ].join(' · ');
 
@@ -31,7 +34,7 @@
         get('error').textContent = error || 'Refresh to check your alert.';
         return;
       }
-      get('title').textContent = alert ? 'Email alert active' : 'Email me about a new match';
+      get('title').textContent = alert ? (sandbox ? 'Test email alert active' : 'Email alert active') : title;
       save.textContent = alert ? 'Replace with current filters' : 'Set alert';
       cancel.hidden = !alert;
       let status = method === 'DELETE' ? 'Alert canceled.' : '';
@@ -52,7 +55,6 @@
   save.addEventListener('click', () => update('PUT'));
   cancel.addEventListener('click', () => update('DELETE'));
   // An alert may have fired, expired, or been canceled on a different device.
-  const panel = document.getElementById('match-alert');
   panel.addEventListener('toggle', () => {
     if (panel.open && !save.disabled) update('GET');
   });

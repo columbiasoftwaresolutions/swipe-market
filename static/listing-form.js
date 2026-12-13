@@ -27,17 +27,20 @@
     return validate;
   }
   const validateHalls = checkGroup(halls, 'Choose a dining hall or Any.');
-  const validateMethods = checkGroup(payments, 'Choose a payment method or Any.');
+  const validateMethods = payments && checkGroup(payments, 'Choose a payment method or Any.');
 
   function updateForm() {
     const buying = kind.value === 'buyer';
     const offering = kind.value === 'seller';
     const isFree = price.valueAsNumber === 0;
     free.checked = isFree;
-    payments.disabled = isFree;
-    payments.hidden = isFree;
+    if (payments) {
+      payments.disabled = isFree;
+      payments.hidden = isFree;
+    }
     document.getElementById('price-label').textContent =
-      buying ? 'I’ll pay ($)' : offering ? 'I’ll charge ($)' : 'Price per swipe ($)';
+      form.dataset.testHolds === '1' ? 'Test credit per swipe ($)'
+        : buying ? 'I’ll pay ($)' : offering ? 'I’ll charge ($)' : 'Price per swipe ($)';
     document.getElementById('free-label').textContent =
       buying ? 'Request free' : offering ? 'Donate' : 'Free swipe';
     document.getElementById('price-help').textContent =
@@ -54,7 +57,7 @@
     end.setCustomValidity(start.value && end.value && start.value >= end.value
       ? 'Choose an end time after the start time on the same day.' : '');
     validateHalls();
-    validateMethods();
+    if (validateMethods) validateMethods();
   }
 
   free.addEventListener('change', () => {
