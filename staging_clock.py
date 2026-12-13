@@ -4,6 +4,7 @@ from threading import RLock, Thread
 from time import sleep
 
 from flask import request
+from sqlalchemy import and_, or_
 from sqlalchemy.orm import joinedload
 
 import meetups
@@ -54,9 +55,11 @@ def install_clock(app, db, Meetup, BlockedUser, is_uni_banned, delivery, *, star
             # The minute at +30 still permits confirmation. The next 60
             # minutes are shared with the inbox's catch-up window.
             cutoff = now - meetups.GRACE - timedelta(minutes=1)
+            opening = now + meetups.EARLY
             rows = (Meetup.query.options(joinedload(Meetup.owner), joinedload(Meetup.requester))
-                    .filter(Meetup.status == "accepted", Meetup.price > 0, Meetup.at_utc <= cutoff,
-                            Meetup.at_utc > cutoff - timedelta(hours=1),
+                    .filter(Meetup.status == "accepted", Meetup.price > 0,
+                            or_(and_(Meetup.at_utc <= cutoff, Meetup.at_utc > cutoff - timedelta(hours=1)),
+                                and_(Meetup.at_utc <= opening, Meetup.at_utc > opening - timedelta(minutes=5))),
                             Meetup.owner_issue.is_(None), Meetup.requester_issue.is_(None)).all())
             if not rows:
                 return
@@ -71,6 +74,9 @@ def install_clock(app, db, Meetup, BlockedUser, is_uni_banned, delivery, *, star
                         or (a, b) in blocked or (b, a) in blocked):
                     continue
                 if row.owner_completed and row.requester_completed:
+                    continue
+                if row.at_utc > cutoff:
+                    delivery.open_checkin(row, now)
                     continue
                 deadline = row.at_utc + meetups.GRACE + timedelta(minutes=1)
                 for user in participants:

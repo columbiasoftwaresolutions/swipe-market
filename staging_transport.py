@@ -73,17 +73,67 @@ def _preview(text):
             and 7 < len(text) <= 720)
 
 
+# Only offer commands issued by the meetup reply service. Aliases such as
+# CANCEL can stop email updates and must never label a reservation action.
+_GLOBAL_ACTIONS = {
+    "START": "Request email updates", "STOP": "Turn off email updates",
+    "STATUS": "View my meetups", "HELP": "Get help", "HIDE ALL": "Stop sharing with everyone",
+}
+_MEETUP_ACTIONS = {
+    "ACCEPT": "Accept meetup", "PASS": "Pass on request", "LEAVE": "Cancel meetup",
+    "HERE": "Check in", "DONE": "Review swipe completion", "CONFIRM": "Confirm",
+    "YES": "Turn on email updates", "PROBLEM": "Report a problem", "NOSHOW": "Report a no-show",
+    "SHARE EMAIL": "Review sharing my email", "SHARE PHONE": "Review sharing my phone",
+    "HIDE": "Stop sharing with this match",
+}
+_CODE = r"[A-HJ-NP-Z2-9]{8}"
+
+
+def _action_label(command, text, index):
+    if not isinstance(command, str) or len(command) > 80:
+        return None
+    if command in _GLOBAL_ACTIONS:
+        return _GLOBAL_ACTIONS[command]
+    verb, _, token = command.rpartition(" ")
+    if verb == "STATUS" and re.fullmatch(r"[1-9][0-9]{0,4}", token):
+        return f"View page {token}"
+    if not re.fullmatch(_CODE, token):
+        return None
+    if verb == "STATUS":
+        # Use only a numeric reference from the same menu row as the code.
+        row = re.search(rf"#([1-9][0-9]{{0,9}}) [^#]*? - STATUS {token}\b", text)
+        return f"View meetup #{row[1]}" if row else f"View option {index}"
+    if verb == "LEAVE" and "Request sent." in text:
+        return "Withdraw request"
+    if verb == "CONFIRM":
+        if "Share your " in text:
+            return "Confirm sharing"
+        if "Confirm only if " in text:
+            return "Confirm swipe"
+    return _MEETUP_ACTIONS.get(verb)
+
+
 def _reply_drafts(inbox, message):
     """Only prepare a draft in the student's mail app. Opening it does nothing."""
     actions = []
-    for command in message.get("commands", {}).get("email", []):
-        if not isinstance(command, str) or not re.fullmatch(r"[A-Z0-9. ]{1,80}", command):
+    commands = message.get("commands")
+    choices = commands.get("email") if isinstance(commands, dict) else None
+    for command in choices if isinstance(choices, (list, tuple)) else ():
+        label = _action_label(command, message["email"], len(actions) + 1)
+        if not label:
             continue
         link = "mailto:" + quote(inbox, safe="@") + "?subject=Swipe%20Market&body=" + quote(command)
-        actions.append(f'<a href="{escape(link)}">{escape(command)}</a>')
-    options = ("<p>Choose a reply, then send the draft from your own university address.</p><p>"
-               + "<br>".join(actions) + "</p>") if actions else ""
-    return options + "<p>Or reply with one command on its own line. Reply STOP to turn off email updates.</p>"
+        actions.append(
+            '<p style="margin:12px 0">'
+            f'<a href="{escape(link)}" style="display:inline-block;padding:10px 14px;'
+            'border:1px solid #175d53;border-radius:6px;color:#124a42;background:#eff8f5;'
+            f'text-decoration:none;font-weight:bold">{escape(label)}</a> '
+            f'<code style="white-space:nowrap">{escape(command)}</code></p>'
+        )
+    intro = ("<p>Choose an action to open a draft. Send it from your university email to finish. "
+             "You can also reply with just the command beside the button. Remove your email signature.</p>"
+             if actions else "")
+    return intro + "".join(actions) + "<p>Reply STOP to turn off email updates.</p>"
 
 
 class _Transport:
@@ -137,8 +187,13 @@ class _Transport:
             body = ("<p>" + escape(message["email"]) + "</p>" +
                     (_reply_drafts(self.reply_to, message) if self.reply_to
                      else "<p>Turn off test email updates in My meetups.</p>"))
+            # The reply relay accepts up to 100 characters after "[Test] ".
+            title = message["subject"].removeprefix("[Test] ")
+            meeting_id = message.get("meeting_id")
+            if type(meeting_id) is int and 0 < meeting_id <= 2147483647:
+                title = f"#{meeting_id} {title}"
             mime = create_message("trades@swipemarketcu.com", address,
-                                  "Swipe Market " + message["subject"], body, reply_to=self.reply_to)
+                                  "Swipe Market [Test] " + title[:100], body, reply_to=self.reply_to)
             try:
                 service = get_gmail_service(
                     client_id=cfg["STAGING_GMAIL_CLIENT_ID"],

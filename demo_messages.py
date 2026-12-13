@@ -1,21 +1,29 @@
 """Private, current status for each test meetup. No delivery or contact lookup."""
 
-from listing_forms import DINING_HALLS, PAYMENT_METHODS
+from datetime import timezone
+
+from listing_forms import DINING_HALLS, NEW_YORK, PAYMENT_METHODS
+
+
+def _when(utc):
+    at = utc.replace(tzinfo=timezone.utc).astimezone(NEW_YORK)
+    return f"{at:%b} {at.day} at {at.hour % 12 or 12}:{at:%M %p} ET"
 
 
 def _notice(row, owner, now):
-    from meetups import EARLY, GRACE
+    from meetups import EARLY, GRACE, REPORT_WINDOW
 
     buyer = owner == (row.listing_type == "buyer")
     paid = row.price > 0
     method = row.payment if row.payment in PAYMENT_METHODS and row.payment != "Any" else "In person"
+    role = "You get a swipe." if buyer else "You give a swipe."
     terms = f"${row.price:.2f} via {method} at the door. Test only, never send money." if paid else "Free swipe."
     if row.flagged:
         return "Meetup paused", "Do not proceed. This exchange is paused for review."
     if row.status == "pending" and now <= row.at_utc:
         title = "New meetup request" if owner else "Request sent"
         action = "Accept or pass in My meetups." if owner else "Waiting for a reply."
-        return title, f"{terms} {action}"
+        return title, f"{role} {terms} {action}"
     if row.status == "declined":
         return "Request declined", "No meetup is scheduled."
     if row.status == "canceled":
@@ -27,10 +35,14 @@ def _notice(row, owner, now):
     if now > row.at_utc + GRACE:
         if paid:
             title = "Missing confirmation" if row.owner_arrived and row.requester_arrived else "Check-in window closed"
-            return title, "This exchange was not completed. You can report a problem within 24 hours of the meetup."
+            detail = "This exchange was not completed."
+            if now <= row.at_utc + REPORT_WINDOW:
+                detail += f" Report a problem by {_when(row.at_utc + REPORT_WINDOW)}."
+            return title, detail
         return "Meetup expired", "The meetup window has closed."
     if now < row.at_utc - EARLY:
-        return "Meetup accepted", f"{terms} Check-in opens 15 minutes before."
+        opens = _when(row.at_utc - EARLY)
+        return "Meetup accepted", f"{role} {terms} Check-in opens {opens}, 15 minutes before you meet."
     arrived = row.owner_arrived if owner else row.requester_arrived
     other_arrived = row.requester_arrived if owner else row.owner_arrived
     confirmed = row.owner_completed if owner else row.requester_completed
@@ -46,7 +58,8 @@ def _notice(row, owner, now):
     if arrived:
         return "You checked in", f"{terms} Waiting for the other check-in."
     title = "Your match checked in" if other_arrived else "Meetup accepted"
-    return title, f"{terms} Check in when you meet at the entrance."
+    return title, (f"{role} {terms} Check in when you meet at the entrance. "
+                   "The first check-in locks cancellation for both of you.")
 
 
 def messages_for(rows, user_id, now):
@@ -62,8 +75,7 @@ def messages_for(rows, user_id, now):
         row = visible[key]
         title, detail = _notice(row, row.owner_id == user_id, now)
         hall = row.hall if row.hall in DINING_HALLS and row.hall != "Any" else "Dining hall"
-        at = row.local()
-        when = f"{at:%b} {at.day} at {at.hour % 12 or 12}:{at:%M %p} ET"
+        when = _when(row.at_utc)
         previews.append({
             "id": f"{key}-{title.lower().replace(' ', '-')}",
             "subject": f"[Test] {title}",

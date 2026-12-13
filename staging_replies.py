@@ -17,8 +17,54 @@ def answer(text, commands=()):
     return dict(reply=text, commands=list(commands))
 
 
+def acknowledge(result, text):
+    # A browser refresh replaces the status with the latest copy, including
+    # any revocation. Only this contact-free receipt may survive that refresh.
+    result["acknowledgment"] = text
+    result["reply"] = "[Test] " + text + " " + result["reply"].removeprefix("[Test] ")
+    return result
+
+
 def code():
     return "".join(secrets.choice("ABCDEFGHJKLMNPQRSTUVWXYZ23456789") for _ in range(8))
+
+
+def reply_hint(options, nonce):
+    if "ACCEPT" in options:
+        return f"Reply ACCEPT {nonce} or PASS {nonce}."
+    if options == ["LEAVE"]:
+        return f"To withdraw, send LEAVE {nonce}. STOP and CANCEL turn off updates."
+    primary = options[0] in ("HERE", "DONE")
+    if primary:
+        hint = f"Reply {options[0]} {nonce}. Same code for " + ", ".join(options[1:]) + "."
+    else:
+        hint = "" if set(options) <= {"PROBLEM", "NOSHOW"} else "No reply needed. "
+        hint += f"Use {nonce} after " + ", ".join(options) + "."
+    if "LEAVE" in options:
+        hint += " LEAVE cancels the meetup. STOP and CANCEL turn off updates."
+    if "PROBLEM" in options:
+        hint += " Reports pause the exchange."
+    return hint
+
+
+def status_label(row, user, now, actions):
+    from meetups import GRACE
+    owner = row.owner_id == user.id
+    if row.flagged:
+        return "Paused"
+    if row.status == "pending":
+        return "Needs reply" if owner else "Request sent"
+    if now > row.at_utc + GRACE:
+        return "Window closed"
+    if "DONE" in actions:
+        return "Confirm swipe"
+    if "HERE" in actions:
+        return "Check in"
+    if (row.owner_completed if owner else row.requester_completed):
+        return "You confirmed"
+    if (row.owner_arrived if owner else row.requester_arrived):
+        return "Checked in"
+    return "Accepted"
 
 
 class PreviewDirectory:
@@ -144,11 +190,20 @@ class Replies:
                     self.challenges.pop(slot)
 
     @staticmethod
-    def version(row):
-        # Changes made from the website or the other channel invalidate old replies too.
-        return (row.id, row.owner_id, row.requester_id, row.listing_type, row.price, row.at_utc,
-                row.status, row.flagged, row.owner_arrived, row.requester_arrived, row.owner_completed,
-                row.requester_completed, row.contact_choice.revision if row.contact_choice else 0)
+    def version(row, user, now):
+        from meetups import EARLY, GRACE
+        # Each student can use the HERE and DONE they received even when
+        # their match acts first. Recheck the live options on every action.
+        # The first student to check in still needs a fresh paid DONE menu
+        # when both are present. Changes on one's own other channel count.
+        owner = row.owner_id == user.id
+        return (row.id, row.owner_id, row.requester_id, row.listing_type, row.listing_id,
+                row.price, row.payment, row.hall, row.at_utc, row.status, row.flagged,
+                row.owner_arrived if owner else row.requester_arrived,
+                row.owner_completed if owner else row.requester_completed,
+                bool(row.price and row.both_here),
+                row.status == "accepted" and row.at_utc - EARLY <= now <= row.at_utc + GRACE,
+                row.contact_choice.revision if row.contact_choice else 0)
 
     def options(self, row, user, now):
         from meetups import EARLY, GRACE, REPORT_WINDOW
@@ -168,10 +223,10 @@ class Replies:
         arrived = row.owner_arrived if owner else row.requester_arrived
         confirmed = row.owner_completed if owner else row.requester_completed
         if now >= row.at_utc - EARLY and not confirmed:
-            if not arrived:
-                options.append("HERE")
             if not row.price or row.both_here:
                 options.append("DONE")
+            if not arrived:
+                options.append("HERE")
         if not row.locked:
             options.append("LEAVE")
         if row.price:
@@ -196,7 +251,7 @@ class Replies:
         if not options:
             return None, []
         menus = self.menus.setdefault(slot, {})
-        version = self.version(row)
+        version = self.version(row, user, now)
         item = menus.get(row.id)
         if not item or item[1] <= now or item[2] != version:
             for key, entry in list(menus.items()):
@@ -223,22 +278,18 @@ class Replies:
             message["codes"][channel] = nonce
             commands = [f"{opt} {nonce}" for opt in options]
             message["commands"][channel] = commands
-            text = message[channel].replace("Accept or pass in My meetups.", "Choose whether to meet.")
-            if channel == "sms" and len(commands) > 2:
-                hint = "Reply " + commands[0] + ". Other options with this code include " + ", ".join(options[1:])
-            else:
-                hint = "Reply " + " or ".join(commands)
-            message[channel] = text + " " + hint + ". Send STATUS for updates."
+            text = message[channel].replace(" Accept or pass in My meetups.", "")
+            message[channel] = text + " " + reply_hint(options, nonce)
         # Sharing may change without changing the reservation status.
         if row.contact_choice and row.status == "accepted" and not row.flagged:
             message["id"] += f"-contact-{row.contact_choice.revision}"
         return message
 
-    def challenge(self, slot, now, title, action, row=None):
+    def challenge(self, slot, now, title, action, row=None, user=None):
         token = code()
         key = "YES" if row is None else "CONFIRM"
         self.challenges[slot] = dict(meeting=row.id if row else None, action=action,
-                                     version=self.version(row) if row else None,
+                                     version=self.version(row, user, now) if row else None,
                                      expected=f"{key} {token}", expires=now + CHALLENGE_TTL)
         result = answer(f"{title} Reply {key} {token} within 5 minutes.", [f"{key} {token}"])
         if row:
@@ -257,7 +308,10 @@ class Replies:
         choices = {ch: settings[ch] for ch in CHANNELS}
         if command in ("STOP", "UNSUBSCRIBE", "END", "QUIT", "CANCEL", "STOPALL", "REVOKE", "OPTOUT"):
             self.update(address, {**choices, channel: False}, now, target=channel)
-            return answer("Updates are off for this channel. Use HIDE ALL to stop sharing contacts.", ["START", "HIDE ALL"])
+            return answer("Updates are off for this channel. Your meetups are unchanged. "
+                          "To cancel, use LEAVE on another enabled channel or open My meetups. "
+                          "Send HIDE ALL to stop sharing contacts.",
+                          ["START", "HIDE ALL"])
         if command == "HIDE ALL":
             hide_all()
             return answer("Your contact details are hidden for all current meetups. Existing copies may remain.")
@@ -280,15 +334,22 @@ class Replies:
             self.challenges.pop(slot)
             if challenge["action"] == "start":
                 self.update(address, {**choices, channel: True}, now, target=channel)
-                return answer("Updates enabled. Send STATUS for your meetups or STOP to opt out.", ["STATUS", "STOP"])
+                rows = active()
+                if not rows:
+                    return answer("Updates enabled. No active meetups. Send STATUS for updates or STOP to opt out.",
+                                  ["STATUS", "STOP"])
+                return acknowledge(self.status(user, channel, now, rows), "Updates enabled. Reply STOP to opt out.")
         if not settings[channel]:
             return answer("Updates are off. Send START to opt in.", ["START"])
         if re.fullmatch(r"STATUS( [1-9][0-9]{0,4})?", command):
             page = int(command.split()[1]) if " " in command else 1
             return self.status(user, channel, now, active(), page)
         if command == "HELP":
-            return answer("Send STATUS for meetup codes. HERE checks in. DONE asks for confirmation. "
-                          "SHARE EMAIL or SHARE PHONE asks to share. HIDE stops sharing for one match. HIDE ALL hides all contacts. STOP turns off updates.",
+            return answer("Send STATUS for current codes. HERE checks in. DONE asks for confirmation. "
+                          "LEAVE with a code cancels a meetup. STOP or CANCEL turns off updates for this channel. "
+                          "PROBLEM or NOSHOW immediately pauses the exchange and saves your report. "
+                          "SHARE EMAIL or SHARE PHONE asks to share. HIDE stops sharing for one match. "
+                          "HIDE ALL stops sharing for every match.",
                           ["STATUS", "STOP"])
         confirmed = command.startswith("CONFIRM ")
         if confirmed:
@@ -301,7 +362,7 @@ class Replies:
                 return answer(STALE)
             key, version = entry[0], entry[1][2]
         row = find(key)
-        if not row or self.version(row) != version:
+        if not row or self.version(row, user, now) != version:
             return answer(STALE)
         if action == "STATUS":
             return self.status(user, channel, now, [row])
@@ -320,7 +381,7 @@ class Replies:
                 prompt = ("Share your " + ("university email" if action == "SHARE EMAIL" else "phone number") +
                           " with this match? They may keep a copy. HIDE stops future sharing.")
             when = f"#{row.id} {row.hall}, {row.local():%m/%d %I:%M %p} ET."
-            return self.challenge(slot, now, when + " " + prompt, action, row)
+            return self.challenge(slot, now, when + " " + prompt, action, row, user)
         payload = {}
         if action == "ACCEPT":
             verb = "accept"
@@ -338,7 +399,13 @@ class Replies:
         result = perform(row.id, verb, payload)
         if isinstance(result, tuple) or not result.get_json().get("success"):
             return answer("No change saved. Send STATUS for the current options.")
-        return self.status(user, channel, now, [row])
+        result = self.status(user, channel, now, [row])
+        if action == "HIDE":
+            return acknowledge(result, "Sharing stopped for this meetup. Previous copies may remain.")
+        if action.startswith("SHARE "):
+            detail = "email" if action == "SHARE EMAIL" else "phone number"
+            return acknowledge(result, f"You shared your {detail} for this meetup.")
+        return result
 
     def status(self, user, channel, now, rows, page=1):
         if not rows:
@@ -350,9 +417,14 @@ class Replies:
             return dict(answer(view[channel], view["commands"].get(channel, [])), meeting_id=row.id)
         parts, options = [], []
         for row in rows:
-            nonce, _ = self.menu(row, user, channel, now)
+            nonce, actions = self.menu(row, user, channel, now)
             if nonce:
-                parts.append(f"#{row.id} {row.hall} {row.local():%m/%d %H:%M} ET - STATUS {nonce}")
+                buyer = (user.id == row.owner_id) == (row.listing_type == "buyer")
+                role = "Buyer" if buyer else "Seller"
+                terms = f"{role} ${row.price:.2f}" if row.price else ("Get free swipe" if buyer else "Give free swipe")
+                state = status_label(row, user, now, actions)
+                parts.append(f"#{row.id} {row.hall} {row.local():%m/%d %I:%M %p} ET "
+                             f"- {terms} - {state} - STATUS {nonce}")
                 options.append("STATUS " + nonce)
         start = (page - 1) * 6
         lines, commands = parts[start:start+6], options[start:start+6]

@@ -17,6 +17,7 @@ class Delivery:
         self.versions = defaultdict(int)
         self.subscriptions = {}
         self.attempted = set()
+        self.openings = set()
         self.recent = defaultdict(deque)
 
     def preferences(self, address):
@@ -40,7 +41,7 @@ class Delivery:
         self.subscriptions[address] = {k: previous.get(k, now) for k in choices if choices[k]}
         return self.preferences(address)
 
-    def pending(self, row, user, now, deadline=None):
+    def pending(self, row, user, now, deadline=None, opening=None):
         """Build from server state only. Never accept a destination or text from a request."""
         address = user.email.lower()
         channels = self.subscriptions.get(address)
@@ -52,17 +53,41 @@ class Delivery:
             if row.flagged or (row.owner_completed and row.requester_completed):
                 return
         message, = messages_for([row], user.id, now)
+        if opening is not None:
+            message["id"] = f"{row.id}-check-in-open"
+            for field in ("subject", "sms", "email"):
+                message[field] = message[field].replace("Meetup accepted", "Check-in is open", 1)
         if self.decorate:
             message = self.decorate(row, user, now, message)
         for channel, since in channels.items():
-            if deadline is not None and since >= deadline:
+            boundary = deadline if deadline is not None else opening
+            if boundary is not None and since >= boundary:
                 continue
             key = (address, channel, message["id"])
             if key not in self.attempted:
                 yield key, message
 
-    def send(self, row, user, now, deadline=None, exclude=None):
-        for key, message in self.pending(row, user, now, deadline):
+    def open_checkin(self, row, now):
+        from meetups import EARLY
+        opening = row.at_utc - EARLY
+        if row.id not in self.openings or now < opening:
+            return
+        self.openings.discard(row.id)
+        if (now >= opening + timedelta(minutes=5) or row.status != "accepted"
+                or not row.price or row.flagged or row.owner_arrived or row.requester_arrived):
+            return
+        for user in (row.owner, row.requester):
+            self.send(row, user, now, opening=opening)
+
+    def send(self, row, user, now, deadline=None, exclude=None, *, opening=None):
+        from meetups import EARLY
+        # Only remind students whose reservation predates the check-in window.
+        # Acceptances during the window already include the current commands.
+        if row.status == "accepted" and row.price and not row.flagged and now < row.at_utc - EARLY:
+            self.openings.add(row.id)
+        else:
+            self.openings.discard(row.id)
+        for key, message in self.pending(row, user, now, deadline, opening):
             address, channel, _ = key
             if (address, channel) == exclude:
                 continue
@@ -105,9 +130,13 @@ class Delivery:
         key = (address, channel, kind + "-" + token_hex(8))
         text = reply if reply.startswith("[Test] ") else "[Test] " + reply
         message = {"subject": "[Test] Meetup update", channel: text, "commands": {channel: commands}}
+        if row:
+            message["meeting_id"] = row.id
         self.queue(row, key, message, now)
 
-    def cancel_for(self, row):
+    def cancel_for(self, row, *, keep_opening=False):
+        if not keep_opening:
+            self.openings.discard(row.id)
         for user in (row.owner, row.requester):
             for channel in ("email", "sms"):
                 self.latest.pop((row.id, user.email.lower(), channel), None)

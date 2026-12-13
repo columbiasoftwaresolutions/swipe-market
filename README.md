@@ -4,9 +4,15 @@
 
 ## Default behavior
 
-The homepage shows current and upcoming offers or requests, sorted by New York date, availability and price. Filters can be remembered on this device. A free swipe has no payment method. A weekly series creates up to four individual listings in one transaction. Each occurrence is independent.
+The homepage shows current and upcoming offers or requests, sorted by New York date, availability and price. Filters can be remembered on this device. **Available now** and **Free now** use campus time. Match counts exclude the student's own listings, which remain available to edit. If the search is empty, posting carries over the relevant role, hall, time and payment choices. Signing in resumes a draft for review and never submits it automatically. A free swipe has no payment method. A weekly series creates up to four individual listings in one transaction. Each occurrence is independent.
 
 Email mode supports free swipes only. Existing paid records remain intact, but paid introductions, new paid posts and paid alert matches are paused. Confirming an introduction shares both students’ names and university email addresses. Phone numbers stay private. The introduction does not reserve a swipe. Owners should remove filled listings. Expired listings are filtered on read, so visiting the homepage does not write to the database. Reports must consider the end time as well as the active flag.
+
+## Meetups
+
+- **View request** returns to a proposal that is already pending. Students can review competing requests for a single listing and see a warning about overlapping plans. Accepting reserves that listing for one person.
+- After a cancellation, the requester can select **Choose another time** in **Past meetups**. The app checks the listing again and shows its current terms. A new request requires a separate submission.
+- Students can compare the meetup number at the entrance. This reference is public to both participants. Keep private reply codes separate. **Block this match** hides the pair from each other and cancels open requests and unlocked meetups. The profile uses a meetup reference for a blocked match and allows the student who blocked them to undo it. Unblocking never revives canceled meetups.
 
 ## Paid exchanges
 
@@ -48,7 +54,9 @@ Set `STAGING_MEETUPS=1`. Make a test profile before trying replies. Leave `STAGI
 | Withdraw sharing | Use `HIDE` with the meetup code, or `HIDE ALL` without a code to hide your details on all current meetups. Previously seen, delivered or in-flight details cannot be recalled. |
 | Stop updates | Send `STOP` for that channel. Contact sharing is separate. You can also change preferences in **My meetups**. |
 
-Send exactly one command per message. Use the latest code for your own account, meetup and channel. Menu codes last up to 30 minutes and may expire sooner after either participant acts. Enrollment, sharing and completion confirmations use a separate five-minute code. A new confirmation prompt replaces the previous prompt on that channel. Send `STATUS` to refresh. Unanswered requests expire. A missed check-in or confirmation leaves the exchange incomplete. A report pauses it. None of these actions moves money.
+Email action buttons open a draft with the command filled in. Review it and press Send from your university address. Opening an email or a draft cannot confirm an exchange. Opting in returns the current choices for that channel.
+
+Send exactly one command per message. Use the latest code for your own account, meetup and channel. Menu codes last up to 30 minutes. An action on another device, a change in contact sharing, or a new check-in window can invalidate them. Both students can check in or confirm at the same time using their individual codes. Enrollment, sharing and completion confirmations use a separate five-minute code. A new confirmation prompt replaces the previous prompt on that channel. Send `STATUS` to refresh. Unanswered requests expire. A missed check-in or confirmation leaves the exchange incomplete. A report pauses it. None of these actions moves money.
 
 ### Optional delivery to consenting testers
 
@@ -58,7 +66,7 @@ The standalone demo has no delivery path. Staging can send actual test notices u
 - Email uses the existing `trades@swipemarketcu.com` Workspace sender and Gmail send-only scope. Configure a separate authorization for that mailbox with `STAGING_GMAIL_CLIENT_ID`, `STAGING_GMAIL_CLIENT_SECRET` and `STAGING_GMAIL_REFRESH_TOKEN` in the private service settings. Keep the live refresh token, credentials and mailbox password out of staging.
 - SMS requires `STAGING_TWILIO_ACCOUNT_SID`, `STAGING_TWILIO_KEY_SID`, `STAGING_TWILIO_KEY_SECRET` and an approved `STAGING_SMS_FROM` number. Confirm sender registration, tester ownership and consent, opt-out handling and potential charges before enabling. Keep sender and recipient details out of Git.
 - Each student must enable their own channels in **My meetups** or by verified reply. Both start off and reset on restart. A provider opt-out is independent of the in-app preference. Never re-enroll someone who withdrew consent.
-- Explicit actions trigger best-effort notices after commit. Automatic withdrawals on listing edits are preview-only. While the single test worker is awake, it checks every 30 seconds for missed check-ins or missing confirmations from the last hour. The inbox can also request a check. The queue drops expired or superseded updates and does not retry uncertain sends. A restart loses records and pending notices. Each channel allows 20 outbound attempts per tester per hour, including replies. A failed or delayed message never proves a meetup was completed.
+- Explicit actions trigger best-effort notices after commit. Automatic withdrawals on listing edits are preview-only. While the single test worker is awake, it checks every 30 seconds. For paid meetups booked in advance, the worker can send a fresh check-in prompt 15 minutes before the appointment. It skips prompts delayed by five minutes or more, students who joined at or after opening, and meetups with an existing check-in. It also checks for missed check-ins or missing confirmations from the last hour. The inbox can also request a check. The queue drops expired or superseded updates and does not retry uncertain sends. A restart loses records and pending notices. Each channel allows 20 outbound attempts per tester per hour, including replies. A failed or delayed message never proves a meetup was completed.
 
 ### Enable inbound replies only for a controlled test
 

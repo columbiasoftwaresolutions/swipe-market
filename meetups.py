@@ -2,6 +2,7 @@
 from collections import Counter
 from datetime import datetime, timedelta, timezone
 from math import isfinite
+import re
 
 import pytz
 from flask import Blueprint, g, jsonify, request, session
@@ -128,6 +129,15 @@ def register_meetups(app, db, User, SellerListing, BuyerListing, BlockedUser,
                 {"status": "canceled"}, synchronize_session=False)
 
         @classmethod
+        def block_pair(cls, first, second):
+            # Use the same rule for a profile block and a private meetup block.
+            # cancel_blocked takes listing locks in order, before any meetup lock.
+            if not BlockedUser.query.filter_by(blocker_uni=first, blocked_uni=second).first():
+                cls.cancel_blocked(first, second)
+                db.session.add(BlockedUser(blocker_uni=first, blocked_uni=second))
+                db.session.commit()
+
+        @classmethod
         def cancel_blocked(cls, first, second):
             def user_ids(uni):
                 return select(User.id).where(func.lower(User.email).startswith(
@@ -213,6 +223,8 @@ def register_meetups(app, db, User, SellerListing, BuyerListing, BlockedUser,
             data = dict(
                 id=self.id, listing_id=self.listing_id, listing_type=self.listing_type,
                 date=dt.strftime("%Y-%m-%d"), time=dt.strftime("%H:%M"),
+                at_utc=self.at_utc.isoformat() + "Z",
+                was_accepted=self.status in ("accepted", "completed"),
                 price=self.price, hall=self.hall, payment=self.payment, status=state,
                 is_owner=mine, can_check_in=active and g.now >= self.at_utc - EARLY,
                 contact_email=self.other().email if active and not sandbox() and (not self.price or self.both_here) else None,
@@ -429,6 +441,47 @@ def register_meetups(app, db, User, SellerListing, BuyerListing, BlockedUser,
     def act(meeting_id, action):
         return perform(meeting_id, action, request.get_json())
 
+    @api.post("/<int:meeting_id>/block")
+    def block_match(meeting_id):
+        if not valid_id(meeting_id) or request.get_json():
+            return fail("Check the meetup.", 400)
+        g.now = utc_minute()
+        row = own().filter_by(id=meeting_id).first()
+        if (not row or not row.other() or
+                (row.state() not in ("pending", "accepted") and not row.can_report())):
+            return fail("Meetup unavailable.", 404)
+        other = row.other().email.split("@")[0].lower()
+        if (other == g.uni or not re.fullmatch(r"[a-z0-9._+-]{1,20}", other)
+                or not re.fullmatch(r"[a-z0-9._+-]{1,20}", g.uni)):
+            return fail("Unable to block this match.", 400)
+        Meetup.block_pair(g.uni, other)
+        return jsonify(success=True)
+
+    @api.post("/<int:meeting_id>/availability")
+    def availability(meeting_id):
+        """Recheck the original listing without reserving or contacting anyone."""
+        if not valid_id(meeting_id) or request.get_json():
+            return fail("Check the meetup.", 400)
+        row = own().filter_by(id=meeting_id, requester_id=g.me.id, status="canceled").first()
+        if not row or not allowed(row.owner):
+            return fail("Meetup unavailable.", 404)
+        kind, key = row.listing_type, row.listing_id
+        listing = db.session.get(models[kind], key, populate_existing=True)
+        if (not listing or not listing.is_active or listing.user_id != row.owner_id
+                or not isfinite(listing.price) or listing.price < 0 or Meetup.is_reserved(kind, key)):
+            return fail("That swipe is no longer available. Try another listing.")
+        try:
+            validate_window(listing.date, listing.start_time, listing.end_time,
+                            utc_minute().replace(tzinfo=timezone.utc))
+        except (TypeError, ValueError, OverflowError):
+            return fail("That time has passed. Try another listing.")
+        if own().filter_by(listing_type=kind, listing_id=key, requester_id=g.me.id,
+                           status="pending").filter(Meetup.at_utc >= utc_minute()).first():
+            return fail("You already have a pending request for this listing.")
+        return jsonify(success=True, listing=dict(type=kind, id=key, price=listing.price,
+                       date=listing.date, start=listing.start_time, end=listing.end_time,
+                       halls=listing.dining_hall, payment=listing.payment_methods))
+
     def perform(meeting_id, action, data):
         if not valid_id(meeting_id):
             return fail()
@@ -527,7 +580,8 @@ def register_meetups(app, db, User, SellerListing, BuyerListing, BlockedUser,
             db.session.commit()
             if delivery():
                 for row in rows:
-                    delivery().cancel_for(row)
+                    # HIDE ALL revokes contact permissions, not reminders.
+                    delivery().cancel_for(row, keep_opening=True)
 
         return replies().handle(g.me, channel, command, g.now, find, current, perform, hide_all)
 

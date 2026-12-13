@@ -11,6 +11,7 @@ from flask_migrate import Migrate
 from flask_sqlalchemy import SQLAlchemy
 from google.auth.transport.requests import Request
 from google.oauth2 import id_token
+from sqlalchemy import inspect
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.orm import joinedload
 
@@ -110,6 +111,9 @@ def login_required(f):
     @wraps(f)
     def decorated(*args, **kwargs):
         if not is_authenticated_session():
+            if request.endpoint == 'submit_listing' and request.method == 'POST':
+                flash('Sign in again to post. Your choices are still here.', 'error')
+                return render_template('post-listings.html'), 401
             flash('Please sign in to continue', 'error')
             return redirect(url_for('index'))
         return f(*args, **kwargs)
@@ -583,97 +587,69 @@ def block_user():
     if blocker_uni == blocked_uni:
         return jsonify({"success": False, "error": "You cannot block yourself"}), 400
     
-    # Check if block already exists
-    existing_block = BlockedUser.query.filter_by(
-        blocker_uni=blocker_uni,
-        blocked_uni=blocked_uni
-    ).first()
-    
-    if existing_block:
-        return jsonify({"success": True, "message": "User was already blocked"})
-    
-    # Create new block
-    new_block = BlockedUser(
-        blocker_uni=blocker_uni,
-        blocked_uni=blocked_uni
-    )
-    
     try:
-        if app.config['MEETUPS_ENABLED']:
-            Meetup.cancel_blocked(blocker_uni, blocked_uni)
-        db.session.add(new_block)
-        db.session.commit()
-        return jsonify({"success": True, "message": "User blocked successfully"})
+        if app.config["MEETUPS_ENABLED"]:
+            Meetup.block_pair(blocker_uni, blocked_uni)
+        elif not BlockedUser.query.filter_by(blocker_uni=blocker_uni, blocked_uni=blocked_uni).first():
+            db.session.add(BlockedUser(blocker_uni=blocker_uni, blocked_uni=blocked_uni))
+            db.session.commit()
+        return jsonify(success=True, message="User blocked successfully")
     except SQLAlchemyError:
         db.session.rollback()
-        return jsonify({"success": False, "error": "Could not update your settings."}), 500
+        return jsonify(success=False, error="Could not update your settings."), 503
 
-@app.route('/api/unblock_user', methods=['POST'])
+
+@app.post('/api/unblock_user')
 @login_required
 def unblock_user():
-    # Get the user's email from the session
-    blocker_email = session.get('user_email')
-    if not blocker_email:
-        return jsonify({"success": False, "error": "Not authenticated"}), 401
-    
-    # Check if blocker's UNI is banned
-    blocker_uni = extract_uni(blocker_email)
-    if blocker_uni and is_uni_banned(blocker_uni):
-        return jsonify({"success": False, "error": "Your account has been banned"}), 403
-    
-    # Get data from request
+    # Resolve the block in the caller's own list, without requiring a match's UNI.
     data = request.get_json(silent=True)
-    if not isinstance(data, dict) or not isinstance(data.get("blocked_uni"), str):
-        return jsonify(success=False, error="Enter a UNI."), 400
-    blocked_uni = data["blocked_uni"].strip().lower()
-    if not re.fullmatch(r"[a-z0-9._+-]{1,20}", blocked_uni):
-        return jsonify(success=False, error="Enter a UNI without the email domain."), 400
-
-    # Extract blocker's UNI
-    blocker_uni = extract_uni(blocker_email)
-    if not blocker_uni:
-        return jsonify({"success": False, "error": "Could not extract your UNI"}), 400
-    
-    # Find and remove the block
-    block = BlockedUser.query.filter_by(
-        blocker_uni=blocker_uni,
-        blocked_uni=blocked_uni
-    ).first()
-    
-    if not block:
-        return jsonify({"success": True, "message": "User was not blocked"})
-    
+    if not isinstance(data, dict):
+        return jsonify(success=False, error="Choose a blocked student."), 400
+    blocked = BlockedUser.query.filter_by(blocker_uni=extract_uni(session['user_email']))
+    key = data.get("block_id")
+    uni = data.get("blocked_uni")
+    if set(data) == {"block_id"} and type(key) is int and 0 < key <= 2147483647:
+        block = blocked.filter_by(id=key).first()
+    elif (set(data) == {"blocked_uni"} and isinstance(uni, str)
+          and re.fullmatch(r"[a-z0-9._+-]{1,20}", uni.strip().lower())):
+        block = blocked.filter_by(blocked_uni=uni.strip().lower()).first()
+    else:
+        return jsonify(success=False, error="Choose a blocked student."), 400
     try:
-        db.session.delete(block)
-        db.session.commit()
-        return jsonify({"success": True, "message": "User unblocked successfully"})
+        if block:
+            db.session.delete(block)
+            db.session.commit()
+        return jsonify(success=True, message="User unblocked successfully")
     except SQLAlchemyError:
         db.session.rollback()
-        return jsonify({"success": False, "error": "Could not update your settings."}), 500
+        return jsonify(success=False, error="Could not update your settings."), 503
 
-@app.route('/api/get_blocked_users', methods=['GET'])
+
+@app.get('/api/get_blocked_users')
 @login_required
 def get_blocked_users():
-    # Get the user's email from the session
-    user_email = session.get('user_email')
-    if not user_email:
-        return jsonify({"success": False, "error": "Not authenticated"}), 401
-    
-    # Extract user's UNI
-    user_uni = extract_uni(user_email)
-    if not user_uni:
-        return jsonify({"success": False, "error": "Could not extract your UNI"}), 400
-    
-    # Get all blocked users
-    blocked_users = BlockedUser.query.filter_by(blocker_uni=user_uni).all()
-    
-    # Format the result
-    blocked_unis = [block.blocked_uni for block in blocked_users]
-    
-    return jsonify({
-        "success": True,
-        "blocked_users": blocked_unis
-    })
+    # Never reveal a new contact identifier via the profile after a private block.
+    email = session["user_email"]
+    blocks = BlockedUser.query.filter_by(blocker_uni=extract_uni(email)).order_by(BlockedUser.id.desc()).all()
+    labels = {}
+    if blocks and app.config["MEETUPS_ENABLED"]:
+        me = User.query.filter_by(email=email).first()
+        if me:
+            matches = (Meetup.query.with_entities(Meetup.id, User.email)
+                       .join(User, db.or_(
+                           db.and_(Meetup.owner_id == me.id, Meetup.requester_id == User.id),
+                           db.and_(Meetup.requester_id == me.id, Meetup.owner_id == User.id)))
+                       .order_by(Meetup.id.desc()))
+            for meeting_id, other in matches:
+                labels.setdefault(extract_uni(other), f"Match from meetup #{meeting_id}")
+    elif blocks and inspect(db.session.connection()).has_table(Meetup.__tablename__):
+        # During a feature rollback the optional table may not be readable.
+        labels = {block.blocked_uni: f"Blocked student #{block.id}" for block in blocks}
+    return jsonify(success=True, blocked_users=[
+        dict(id=block.id, label=labels.get(block.blocked_uni, block.blocked_uni)) for block in blocks
+    ])
+
 
 @app.route('/api/get_profile', methods=['GET'])
 @login_required
@@ -738,7 +714,11 @@ def submit_listing():
         db.session.rollback()
         flash("Could not save the listing. Check your listings before trying again.", "error")
         return render_template("post-listings.html"), 503
-    flash("Listing posted." if len(dates) == 1 else f"Posted {len(dates)} weekly listings.", "success")
+    price = f"${values['price']:.2f}" if values["price"] else "free"
+    kind_label = "offer" if kind == "seller" else "request"
+    location = "any hall" if values["dining_hall"] == "Any" else values["dining_hall"]
+    flash(f"Your {price} {kind_label} for {location} is live." if len(dates) == 1
+          else f"Posted {len(dates)} weekly listings.", "success")
     return redirect(url_for('index', type=kind))
 
 
