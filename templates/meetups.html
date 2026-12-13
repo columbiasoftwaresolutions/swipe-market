@@ -2,8 +2,17 @@
 <section class="meetup" id="my-meetups" aria-labelledby="meetups-title" hidden>
   <div class="mu-row">
     <h2 id="meetups-title">My meetups</h2>
-    <button id="mu-refresh" type="button">Refresh</button>
+    <div class="mu-actions">
+      <button id="mu-refresh" type="button">Refresh meetups</button>
+      <a id="mu-reload" href="/">Reload listings</a>
+    </div>
   </div>
+  <p id="mu-status" role="status"></p>
+  <ul id="mu-active"></ul>
+  <details id="mu-history" hidden>
+    <summary>Past meetups</summary>
+    <ul></ul>
+  </details>
   {% if config.STAGING %}
     <div id="mu-sandbox" hidden>
       <fieldset id="mu-delivery" hidden disabled aria-describedby="mu-consent">
@@ -51,12 +60,6 @@
       </details>
     </div>
   {% endif %}
-  <p id="mu-status" role="status"></p>
-  <ul id="mu-active"></ul>
-  <details id="mu-history" hidden>
-    <summary>Past meetups</summary>
-    <ul></ul>
-  </details>
 </section>
 
 <dialog class="meetup" id="meetup-dialog" aria-labelledby="mu-title" aria-describedby="mu-summary">
@@ -72,6 +75,7 @@
       <input type="time" name="time" required aria-describedby="mu-window">
     </label>
     <p id="mu-window"></p>
+    <p id="mu-overlap" class="mu-warning" role="status"></p>
     <label id="mu-pay" hidden>Payment at the door
       <select name="payment" disabled required></select>
     </label>

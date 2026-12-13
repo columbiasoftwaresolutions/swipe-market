@@ -4,6 +4,7 @@
 {% set initial = listing if editing else listing_defaults() %}
 {% set kind = listing_type if editing else request.form.get('listing_type', request.args.get('type')) %}
 {% set postback = request.method == 'POST' %}
+{% set free_only = not config.MEETUPS_ENABLED and (not editing or not listing.price) %}
 {% set default_halls = listing.dining_hall.split(', ') if editing else [] %}
 {% set default_methods = listing.payment_methods.split(', ') if editing else [] %}
 {% set halls = request.form.getlist('dining_hall[]') if postback else default_halls %}
@@ -53,7 +54,6 @@
       <div id="current-time"></div>
     </div>
     <div class="top-right">
-      <div class="signin-container"><div id="g_id_signin" class="g_id_signin" data-type="standard"></div></div>
       <div id="profile-menu" class="profile-menu">
         <button type="button" id="profile-icon" aria-label="Profile" aria-expanded="false"
                 aria-controls="profile-dropdown">Me</button>
@@ -69,16 +69,17 @@
     <h1>{{ title }}</h1>
     {% if editing %}
       <p>{{ 'You’re offering a swipe.' if kind == 'seller' else 'You’re requesting a swipe.' }} Changes apply to this date only.</p>
-    {% elif not session.get('verified_email') %}
-      <p class="lf-signin">Sign in with your Columbia or Barnard email to post.</p>
     {% endif %}
     {% for message in get_flashed_messages() %}
-      <p class="lf-error" role="alert">{{ message }}</p>
+      <p class="lf-error" role="alert" {% if postback and loop.last and not session.get('verified_email') %}id="expired-signin"{% endif %}>{{ message }}</p>
     {% endfor %}
-    {% if not config.MEETUPS_ENABLED %}
-      <p class="lf-notice">Only free swipes are available while meetups are off. Never send money for a free swipe.</p>
+    {% if free_only %}
+      <p class="lf-notice">All swipes are free right now.</p>
+    {% elif not config.MEETUPS_ENABLED %}
+      <p class="lf-notice">Only free swipes are available. You can convert this listing to a free swipe.</p>
     {% endif %}
     <form id="listingForm" method="post" data-editing="{{ 'true' if editing else 'false' }}"
+          data-postback="{{ 'true' if postback else 'false' }}"
           action="{{ url_for('edit_listing', listing_id=listing.id) if editing else url_for('submit_listing') }}">
       {% if editing %}
         <input type="hidden" name="listing_type" value="{{ kind }}">
@@ -88,11 +89,11 @@
           <div class="lf-pair">
             <label class="lf-choice">
               <input type="radio" name="listing_type" value="buyer" required {% if kind == 'buyer' %}checked{% endif %}>
-              <span><strong>I need a swipe</strong><small>Buy or request a free swipe</small></span>
+              <span><strong>I need a swipe</strong><small>Post a request</small></span>
             </label>
             <label class="lf-choice">
               <input type="radio" name="listing_type" value="seller" required {% if kind == 'seller' %}checked{% endif %}>
-              <span><strong>I have a swipe</strong><small>Sell or donate a swipe</small></span>
+              <span><strong>I have a swipe</strong><small>{{ 'Donate a swipe' if free_only else 'Offer or donate a swipe' }}</small></span>
             </label>
           </div>
         </fieldset>
@@ -117,38 +118,45 @@
         </div>
         <small>All times are in New York.</small>
         {% if not editing %}
-          <label for="weeks" class="lf-repeat">Repeat
-            <select name="weeks" id="weeks">
-              <option value="1">Just this once</option>
-              {% for n in [2, 3, 4] %}
-                <option value="{{ n }}" {% if weeks == n|string %}selected{% endif %}>Weekly for {{ n }} weeks</option>
-              {% endfor %}
-            </select>
-          </label>
-          <small id="repeat-detail" aria-live="polite" {% if weeks == '1' %}hidden{% endif %}>Each date creates a separate listing you can edit individually.</small>
+          <details id="repeat-listing" {% if weeks != '1' %}open{% endif %}>
+            <summary id="repeat-summary">Repeat weekly</summary>
+            <label for="weeks" class="lf-repeat">Dates
+              <select name="weeks" id="weeks">
+                <option value="1">Just this once</option>
+                {% for n in [2, 3, 4] %}
+                  <option value="{{ n }}" {% if weeks == n|string %}selected{% endif %}>Weekly for {{ n }} weeks</option>
+                {% endfor %}
+              </select>
+            </label>
+            <small id="repeat-detail" aria-live="polite" {% if weeks == '1' %}hidden{% endif %}>Each date creates a separate listing you can edit individually.</small>
+          </details>
         {% endif %}
       </fieldset>
+      {% if free_only %}
+        <input type="hidden" id="price" name="price" value="0">
+      {% else %}
       <div class="lf-price">
-        <label>
-          <span id="price-label">Price per swipe ($)</span>
-          <input type="number" id="price" name="price" min="0" max="999999999999.99" step="0.01"
-                 inputmode="decimal" placeholder="0.00"
-                 {% if not config.MEETUPS_ENABLED and not editing %}value="0" readonly{% else %}value="{{ amount }}"{% endif %} required>
-        </label>
         <label class="lf-choice" id="free-option" hidden>
-          <input type="checkbox" id="free-swipe" {% if not config.MEETUPS_ENABLED and not editing %}disabled{% endif %}>
+          <input type="checkbox" id="free-swipe">
           <span id="free-label">Free swipe</span>
         </label>
+        <label id="amount-field">
+          <span id="price-label">Price per swipe ($)</span>
+          <input type="number" id="price" name="price" min="0" max="999999999999.99" step="0.01"
+                 inputmode="decimal" placeholder="0.00" value="{{ amount }}" required>
+        </label>
       </div>
-      <small id="price-help" aria-live="polite">Enter $0 for a free swipe.</small>
       {{ choices('payment-method-group', 'payment_methods', PAYMENT_METHODS, methods, 'Payment methods') }}
+      {% endif %}
       <p class="lf-notice">
         {% if config.get('MEETUPS_ENABLED') %}
+          <span id="payment-terms">
           {% if config.STAGING %}
             Choose how you would pay in person. This is a test. Don’t send money.
           {% else %}
             For paid swipes, meet and check in together. Never pay in advance. Confirm only after entry and payment.
           {% endif %}
+          </span>
           {% if editing %}
             Changing the listing cancels pending meetup requests for this date.
           {% else %}
@@ -160,6 +168,10 @@
           When someone contacts you, you’ll both receive an email with each other’s name and email address.
         {% endif %}
       </p>
+      <div class="signin-container">
+        <p class="lf-signin">Sign in with your Columbia or Barnard account to {{ 'save changes' if editing else 'post' }}.</p>
+        <div id="g_id_signin" class="g_id_signin" data-type="standard"></div>
+      </div>
       <div class="lf-actions">
         <a href="{{ back }}" id="cancel-listing">Cancel</a>
         <button type="submit" id="post-listing-submit">{{ 'Save changes' if editing else 'Post listing' }}</button>

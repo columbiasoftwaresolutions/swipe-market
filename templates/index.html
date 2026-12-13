@@ -22,6 +22,7 @@
   </head>
   <body>
     {% set test_meetups = config.STAGING and config.MEETUPS_ENABLED %}
+    {% set guest = config.STAGING and not current_user_email %}
     <div id="g_id_onload" data-client_id="{{ config.GOOGLE_CLIENT_ID }}"
          data-callback="handleCredentialResponse" data-auto_prompt="false"></div>
     <header class="market-header">
@@ -44,7 +45,7 @@
             </div>
           </div>
         </div>
-        <a href="/post_listings" class="market-post" id="postListingsButton">
+        <a href="/post_listings" class="market-post" id="postListingsButton" {% if guest %}hidden{% endif %}>
           <span aria-hidden="true">+</span> Post listing
         </a>
       </div>
@@ -58,13 +59,19 @@
         {% include 'meetups.html' %}
       {% endif %}
       <section id="market-feed" data-type="seller" aria-label="Meal swipes">
-        {% if not meetups_enabled %}
+        {% if guest %}
+          <p class="market-message" id="market-guest">Sign in with your invited Columbia or Barnard account to see test listings.</p>
+        {% elif not meetups_enabled %}
           <p class="market-message">Only free swipes are available while in-person meetups are off. Never pay for a free swipe.</p>
         {% endif %}
-        <div class="market-controls">
+        <div class="market-controls" {% if guest %}hidden{% endif %}>
           <div class="market-tabs" role="tablist" aria-label="What would you like to do?">
             <button type="button" role="tab" id="need-tab" aria-selected="true" aria-controls="market-results" data-type="seller">I need a swipe</button>
             <button type="button" role="tab" id="have-tab" aria-selected="false" aria-controls="market-results" data-type="buyer" tabindex="-1">I have a swipe</button>
+          </div>
+          <div class="market-shortcuts" role="group" aria-label="Quick filters">
+            <button type="button" id="market-now" aria-pressed="false">Available now</button>
+            <button type="button" id="market-free-now" aria-pressed="false">Free now</button>
           </div>
           <div class="market-filters">
             <label>Dining hall
@@ -108,9 +115,12 @@
             {% include 'alerts.html' %}
           {% endif %}
         </div>
-        <div role="tabpanel" id="market-results" aria-labelledby="need-tab" tabindex="0">
+        <div role="tabpanel" id="market-results" aria-labelledby="need-tab" tabindex="0" {% if guest %}hidden{% endif %}>
           <div class="market-summary">
-            <span id="market-count" role="status"></span>
+            <div>
+              <span id="market-count" role="status"></span>
+              <button type="button" class="market-link" id="market-own-link" hidden></button>
+            </div>
             <span>All times Eastern</span>
           </div>
           <noscript>Enable JavaScript to filter listings, sign in and contact other students.</noscript>
@@ -133,6 +143,7 @@
                         <span class="market-halls">{{ 'Any dining hall' if listing.dining_hall == 'Any' else listing.dining_hall }}</span>
                       </h3>
                       <div class="market-time">
+                        {% if own %}<span class="market-yours">Yours</span>{% endif %}
                         <span class="market-now" hidden>Now</span>
                         <span class="market-range">{{ listing.start_time }} – {{ listing.end_time }}</span>
                       </div>
@@ -170,9 +181,17 @@
             {% endfor %}
           </div>
           <div id="market-empty" hidden>
-            <h2>No matching swipes</h2>
+            <h2 id="market-empty-title">No matching swipes</h2>
             <p id="market-empty-copy"></p>
-            <a href="/post_listings?type=buyer" id="market-empty-post" class="market-post">Post a request</a>
+            <div class="market-empty-actions">
+              <a href="/post_listings?type=buyer" id="market-empty-post" class="market-post">Post a request</a>
+              <button type="button" id="market-empty-reset" class="market-link" hidden>Clear filters</button>
+              {% if alerts_enabled and current_user_email %}
+                <button type="button" id="market-empty-alert" class="market-link" aria-controls="match-alert">
+                  {{ 'Test a match alert' if config.STAGING else 'Get a match alert' }}
+                </button>
+              {% endif %}
+            </div>
           </div>
         </div>
       </section>
@@ -192,22 +211,22 @@
         <p>Use your Columbia or Barnard account to buy, sell or donate a meal swipe.</p>
       {% endif %}
       <ol>
-        <li>Select <strong>I need a swipe</strong> to find someone to swipe you in, or <strong>I have a swipe</strong> to find a student looking for one.</li>
+        <li>Select <strong>I need a swipe</strong> to see offers or <strong>I have a swipe</strong> to see requests. Choose <strong>Free now</strong> to see free matches available right away.</li>
         {% if test_meetups %}
-          <li>Choose a hall and time. For a paid swipe, agree on a payment method. Swipe Market never handles money.</li>
-          <li>{% if config.STAGING_DELIVERY %}Use <strong>My meetups</strong> to choose text or email updates. If replies are available, send START and follow the instructions.{% else %}Open <strong>Try replies by text and email</strong> under My meetups. Choose a channel, try START and then use the YES button with your code. Send STATUS for the next steps.{% endif %}</li>
-          <li>After acceptance you can share your email or phone with just this match. You can stop future sharing, but they may keep copies. Turning off updates is separate.</li>
-          <li>For a paid swipe, both students check in at the entrance. Practice confirming entry and payment with <strong>Mark complete</strong> and <strong>Confirm swipe</strong>. Both students must confirm.</li>
-          <li>A missing confirmation leaves the exchange incomplete. If someone doesn’t show or there’s a problem with payment or entry, use <strong>Report a problem</strong>.</li>
+          <li>Propose a hall and time. For a paid swipe, choose a payment method to test. Wait for the other student to accept.</li>
+          <li>Compare your meetup number at the entrance. Keep reply codes private. For a paid swipe, both students check in together. Check-in is optional for free swipes.</li>
+          <li>After the swipe, both students choose <strong>Mark complete</strong> and <strong>Confirm swipe</strong>. For a missed or unfinished paid swipe, use <strong>Report a problem</strong>.</li>
+          <li>Updates are optional. {% if config.STAGING_DELIVERY %}Choose text or email updates in <strong>My meetups</strong>.{% else %}To test replies, open <strong>Try replies by text and email</strong> in My meetups, choose a channel, then try START and YES with your code.{% endif %} Sharing your contact details is a separate choice for each match.</li>
         {% elif config.STAGING %}
           <li>Choose a hall and time. A listing marked “Any” includes your choice.</li>
           <li>Choose <strong>Contact seller</strong> or <strong>Contact buyer</strong> to try a test introduction.</li>
         {% elif meetups_enabled %}
-          <li>Choose a hall, time and payment method. A listing marked “Any” includes your choice.</li>
+          <li>Choose a hall and time. For paid swipes, choose a payment method.</li>
           <li>Propose a meetup. Wait for the other student to accept before heading to the dining hall.</li>
+          <li>For a free swipe, check-in is optional. Once you're in, both students confirm the swipe.</li>
           <li>For paid swipes, meet at the entrance and check in together. Never pay ahead. Confirm only after entry and payment. Use “Report a problem” if either falls through.</li>
         {% else %}
-          <li>Choose a hall, time and payment method. A listing marked “Any” includes your choice.</li>
+          <li>Choose a hall and time. A listing marked “Any” includes your choice.</li>
           <li>Contact the other student by email to agree on where and when to meet. Confirming shares your display name and school email.</li>
         {% endif %}
       </ol>
