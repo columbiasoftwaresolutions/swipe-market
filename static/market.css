@@ -98,11 +98,31 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
   background: #fff;
   box-shadow: 0 1px 5px #0a2b5e21;
 }
+.market-shortcuts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 14px;
+}
+.market-shortcuts button {
+  min-height: 44px;
+  padding: 7px 16px;
+  border: 1px solid #c5d1e2;
+  border-radius: 24px;
+  font-size: 14px;
+  font-weight: 600;
+}
+.market-shortcuts button:hover { border-color: var(--brand); background: var(--tint); }
+.market-shortcuts button[aria-pressed=true] {
+  border-color: var(--brand);
+  color: white;
+  background: var(--brand);
+}
 .market-filters {
   display: grid;
   grid-template-columns: repeat(4, minmax(0,1fr));
   gap: 16px;
-  margin-top: 18px;
+  margin-top: 12px;
 }
 .market-filters label { color: var(--muted); font-size: 14px; font-weight: 500; }
 .market-filters select {
@@ -133,6 +153,8 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 .market-settings label { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; cursor: pointer; }
 .market-settings input { margin: 0; width: 18px; height: 18px; accent-color: var(--brand); }
 .market-summary { margin: 20px 2px 0; }
+.market-summary > div { display: flex; flex-wrap: wrap; align-items: center; gap: 0 14px; }
+#market-own-link { margin-block: -8px; }
 #market-count { font-weight: 600; color: var(--ink); }
 .market-day {
   margin: 20px 2px 8px;
@@ -183,6 +205,14 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
   line-height: 1.3;
 }
 .market-time { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; color: var(--ink); }
+.market-yours {
+  font-size: 13px;
+  font-weight: 650;
+  padding: 2px 8px;
+  background: var(--tint);
+  color: var(--brand);
+  border-radius: 6px;
+}
 .market-now {
   display: inline-flex;
   align-items: center;
@@ -219,6 +249,7 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
 #market-empty { text-align: center; margin-top: 16px; padding-block: 36px; }
 #market-empty h2, .market-dialog h2 { margin: 0; font-size: 21px; letter-spacing: -.02em; }
 #market-empty p { color: var(--muted); margin: 8px 0 18px; }
+.market-empty-actions { display: flex; align-items: center; justify-content: center; flex-wrap: wrap; gap: 4px 20px; }
 .market-footer { padding: 22px 0 36px; }
 .market-footer a { display: inline-flex; align-items: center; min-height: 44px; }
 
@@ -295,6 +326,8 @@ button:focus-visible, a:focus-visible, input:focus-visible, select:focus-visible
   .market-settings { margin-top: 4px; column-gap: 8px; }
   .market-controls { padding: 12px; }
   .market-tabs button { font-size: 15px; }
+  .market-shortcuts { margin-top: 10px; }
+  .market-shortcuts button { padding-inline: 12px; }
   .market-filters { margin-top: 12px; }
   .market-filters label { font-size: 13px; }
   .market-filters select { margin-top: 4px; padding-inline: 4px; }

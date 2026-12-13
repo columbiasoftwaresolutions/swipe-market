@@ -126,7 +126,7 @@ function loadBlockedUsers() {
 
         if (data.blocked_users && data.blocked_users.length > 0) {
             noBlocksMessage.style.display = 'none';
-            data.blocked_users.forEach(uni => {
+            data.blocked_users.forEach(block => {
                 const li = document.createElement('li');
                 li.style.margin = '5px 0';
                 li.style.padding = '8px';
@@ -137,7 +137,7 @@ function loadBlockedUsers() {
                 li.style.alignItems = 'center';
 
                 const uniSpan = document.createElement('span');
-                uniSpan.textContent = uni;
+                uniSpan.textContent = block.label;
 
                 const unblockButton = document.createElement('button');
                 unblockButton.textContent = 'Unblock';
@@ -147,7 +147,7 @@ function loadBlockedUsers() {
                 unblockButton.style.padding = '5px 10px';
                 unblockButton.style.borderRadius = '4px';
                 unblockButton.style.cursor = 'pointer';
-                unblockButton.onclick = () => unblockUser(uni);
+                unblockButton.onclick = () => unblockUser(block.id);
                 li.appendChild(uniSpan);
                 li.appendChild(unblockButton);
                 blockedList.appendChild(li);
@@ -161,7 +161,7 @@ function loadBlockedUsers() {
     });
 }
 
-function unblockUser(uni) {
+function unblockUser(blockId) {
     fetch('/api/unblock_user', {
         method: 'POST',
         credentials: 'same-origin',
@@ -169,7 +169,7 @@ function unblockUser(uni) {
             'Content-Type': 'application/json',
         },
         body: JSON.stringify({
-            blocked_uni: uni
+            block_id: blockId
         })
     })
     .then(response => response.json())

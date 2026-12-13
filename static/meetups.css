@@ -40,6 +40,15 @@
 }
 .meetup .mu-actions p { flex-basis: 100%; }
 .meetup .mu-info { flex: 1 1 310px; min-width: 0; font-size: 1rem; }
+.meetup li:focus-visible { outline: 2px solid var(--brand); outline-offset: 4px; }
+.meetup li { scroll-margin-block: 1rem; }
+.meetup li > .mu-actions, .meetup .mu-contact, .meetup .mu-secondary { flex-basis: 100%; }
+.meetup .mu-secondary { min-width: 0; }
+.meetup .mu-next { font-weight: 600; color: var(--ink); }
+.meetup .mu-warning:not(:empty) { padding: 8px 12px; border-left: 3px solid #b76600; color: #733e00; background: #fff7e8; }
+#mu-status:not(:empty) { margin: 12px 0; color: var(--ink); font-weight: 600; }
+#mu-status.mu-error:not(:empty) { color: #aa2a24; }
+#mu-reload { display: inline-flex; min-height: 44px; align-items: center; padding-inline: 4px; font-size: .9rem; }
 .meetup a { color: var(--brand); text-decoration: underline; }
 .meetup summary { cursor: pointer; padding: 12px 0; font-size: .9rem; color: var(--muted); }
 .meetup button {
@@ -91,7 +100,7 @@
 #mu-messages p { white-space: pre-wrap; }
 #mu-messages small { display: block; color: var(--ink); font-weight: 600; margin-top: 8px; }
 #mu-messages button, #mu-suggestions button { font-size: .825rem; padding: 7px 10px; }
-.meetup .mu-contact { margin-top: 12px; border-left: 3px solid var(--line); padding-left: 12px; }
+.meetup .mu-contact { margin-top: 4px; border-left: 3px solid var(--line); padding-left: 12px; min-width: 0; }
 .meetup .mu-contact .mu-actions { margin-top: 6px; }
 .meetup .mu-contact a, .meetup .mu-contact span { display: block; margin-top: 4px; }
 .meetup .mu-contact a { padding-block: 6px; }

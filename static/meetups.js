@@ -247,7 +247,10 @@
       if (result.meeting_id != null) {
         // A match can hide contact details between the reply and this refresh.
         const latest = data.messages?.find(item => item.meeting_id === result.meeting_id);
-        text = latest?.[channel] || 'This meetup is no longer in your previews. Send STATUS for updates.';
+        // The API separates the action receipt from potentially stale contact
+        // details and command codes. Never reuse the original message body.
+        text = latest?.[channel] ? [result.acknowledgment, latest[channel]].filter(Boolean).join('\n')
+          : 'This meetup is no longer in your previews. Send STATUS for updates.';
         commands = latest?.commands?.[channel];
       }
       output.textContent = (channel === 'sms' ? 'Text · ' : 'Email · ') + text;
@@ -295,10 +298,37 @@
     return (Number(hours) % 12 || 12) + ':' + mins + (Number(hours) < 12 ? ' AM' : ' PM');
   }
 
-  function windowFor(card) {
+  function deadline(m, offset) {
+    // Use the server instant for elapsed time across midnight and DST.
+    // Older previews only have an Eastern wall clock.
+    const instant = new Date(m.at_utc || m.date + 'T' + m.time + ':00Z');
+    instant.setUTCMinutes(instant.getUTCMinutes() + offset);
+    const zone = m.at_utc ? 'America/New_York' : 'UTC';
+    const day = instant.toLocaleDateString('en-US', {timeZone: zone, month: 'short', day: 'numeric'});
+    const time = instant.toLocaleTimeString('en-US', {timeZone: zone, hour: 'numeric', minute: '2-digit'});
+    return day + ' at ' + time + ' ET';
+  }
+
+  function overlap(candidate) {
+    const other = current.find(m => m.date === candidate.date && m.time === candidate.time &&
+      (m.status === 'pending' || m.status === 'accepted') && !m.flagged && !m.report_only &&
+      (m.listing_type !== candidate.listing_type || m.listing_id !== candidate.listing_id));
+    return other ? 'You also have a ' + (other.status === 'pending' ? 'request' : 'meetup') +
+      ' at ' + other.hall + ' (#' + other.id + ') at this time. Both could be booked.' : '';
+  }
+  function checkOverlap() {
+    byId('overlap').textContent = overlap({...selected, time: fields.time.value});
+  }
+  fields.time.addEventListener('input', checkOverlap);
+  fields.time.addEventListener('change', checkOverlap);
+
+  function easternNow() {
     const now = Object.fromEntries(nyClock.formatToParts().map(p => [p.type, p.value]));
-    const today = [now.year, now.month, now.day].join('-');
-    const thisMinute = minutes(now.hour + ':' + now.minute);
+    return {today: [now.year, now.month, now.day].join('-'), thisMinute: minutes(now.hour + ':' + now.minute)};
+  }
+
+  function windowFor(card) {
+    const {today, thisMinute} = easternNow();
     const start = minutes(card.start);
     const first = card.date === today ? Math.max(start, thisMinute) : start;
     const last = minutes(card.end) - 1;
@@ -308,11 +338,11 @@
     return {min: hhmm(first), max: hhmm(last), time: hhmm(Math.min(last, Math.max(first, ideal)))};
   }
 
-  function choices(input, group, all, filter) {
+  function choices(input, group, all, filter, previous) {
     if (typeof group !== 'string') return false;
     const allowed = group.split(',').map(x => x.trim());
     const options = JSON.parse(all).filter(v => v !== 'Any' && (allowed.includes('Any') || allowed.includes(v)));
-    const preference = document.querySelector(filter)?.value;
+    const preference = options.includes(previous) ? previous : document.querySelector(filter)?.value;
     const pick = options.includes(preference) ? preference : (options.length === 1 ? options[0] : '');
     input.replaceChildren(new Option('Choose one', ''), ...options.map(v => new Option(v, v)));
     input.value = pick;
@@ -326,35 +356,52 @@
   }
 
   function showPanel() {
-    panel.scrollIntoView({block: 'nearest'});
+    (status.textContent ? status : panel).scrollIntoView({block: 'nearest'});
   }
 
-  function offerReload() {
-    const reload = node('a', 'Refresh available listings');
-    reload.href = location.pathname + location.search;
-    status.append(' ', reload);
+  const reload = byId('reload');
+  reload.href = location.pathname + location.search;
+  reload.onclick = () => {
+    const values = {type: document.querySelector('#market-feed').dataset.type, ts: Date.now()};
+    for (const key of ['hall', 'date', 'payment', 'sort']) values[key] = document.querySelector('#market-' + key).value;
+    try {
+      sessionStorage.setItem('swipe-market.resume-filters.v1', JSON.stringify(values));
+    } catch { /* Reloading listings still works when storage is disabled. */ }
+  };
+
+  function findAnother(buyer) {
+    const tab = document.querySelector(buyer ? '#need-tab' : '#have-tab');
+    if (tab.getAttribute('aria-selected') !== 'true') tab.click();
+    const results = document.querySelector('#market-results');
+    results.focus();
+    results.scrollIntoView({block: 'start'});
   }
 
   window.proposeMeetup = button => {
     if (working || dialog.open) return;
-    const card = button.closest('.market-card').dataset;
-    const existing = current.find(m => m.listing_type === button.dataset.listingType &&
-      m.listing_id === Number(button.dataset.listingId) && ['pending', 'accepted'].includes(m.status));
+    openProposal({...button.closest('.market-card').dataset,
+      type: button.dataset.listingType, id: Number(button.dataset.listingId)});
+  };
+
+  function openProposal(card, previous) {
+    const existing = current.find(m => m.listing_type === card.type &&
+      m.listing_id === card.id && ['pending', 'accepted'].includes(m.status));
     if (existing) {
-      announce('You already have a meetup for this listing.');
-      showPanel();
+      const match = byId('meetup-' + existing.id);
+      match.focus();
+      match.scrollIntoView({block: 'nearest'});
       return;
     }
     const price = Number(card.price);
     const range = windowFor(card);
-    const hasHall = choices(fields.hall, card.halls, form.dataset.halls, '#market-hall');
-    const hasPayment = !price || choices(fields.payment, card.payment, form.dataset.methods, '#market-payment');
-    if (!range || !hasHall || !hasPayment || !card.price?.trim() || !Number.isFinite(price) || price < 0) {
-      announce('This listing is no longer available. Reload the page for current listings.', true);
+    const hasHall = choices(fields.hall, card.halls, form.dataset.halls, '#market-hall', previous?.hall);
+    const hasPayment = !price || choices(fields.payment, card.payment, form.dataset.methods, '#market-payment', previous?.payment);
+    if (!range || !hasHall || !hasPayment || !String(card.price ?? '').trim() || !Number.isFinite(price) || price < 0) {
+      announce('This listing is no longer available. Select Reload listings to see current options.', true);
       showPanel();
       return;
     }
-    selected = {listing_type: button.dataset.listingType, listing_id: Number(button.dataset.listingId),
+    selected = {listing_type: card.type, listing_id: card.id,
       date: card.date, price};
     document.querySelector('#mu-title').textContent = selected.listing_type === 'seller'
       ? 'Request a swipe' : 'Offer a swipe';
@@ -365,6 +412,7 @@
     fields.time.min = range.min;
     fields.time.max = range.max;
     fields.time.value = range.time;
+    checkOverlap();
     fields.payment.disabled = price === 0;
     document.querySelector('#mu-pay').hidden = fields.payment.disabled;
     const terms = document.querySelector('#mu-terms');
@@ -376,7 +424,7 @@
         : ' You’ll share university emails when the meetup is accepted.');
     error.textContent = '';
     dialog.showModal();
-  };
+  }
 
   function contactOptions(info, m) {
     const sharing = m.sharing;
@@ -385,9 +433,8 @@
     const card = node('div', '', 'mu-contact');
     const buttons = node('div', '', 'mu-actions');
     const disclosure = [sharing.email && 'email', sharing.phone && 'phone'].filter(Boolean).join(' and ');
-    card.append(node('strong', disclosure ? 'Sharing your ' + disclosure : 'Contact sharing is off'));
     if (validEmail(m.contact_email) || validPhone(m.contact_phone)) {
-      card.append(node('p', 'Your match shared these details for this meetup.'));
+      card.append(node('strong', 'Your match shared'));
       for (const type of ['email', 'phone']) {
         const address = m['contact_' + type];
         if (!(type === 'email' ? validEmail(address) : validPhone(address))) continue;
@@ -397,7 +444,8 @@
         card.append(link);
       }
     }
-    card.append(node('p', 'Share only with this match. Stopping updates doesn’t stop sharing.'));
+    card.append(node('strong', disclosure ? 'Sharing your ' + disclosure : 'Your contact sharing is off'));
+    card.append(node('p', disclosure ? 'Stopping updates doesn’t stop sharing.' : 'Optional, just for this match.'));
     function control(label, run) {
       const button = node('button', label);
       button.type = 'button';
@@ -436,22 +484,33 @@
     info.append(card);
   }
 
-  function meetupRow(m) {
+  function expiredReason(m) {
+    if (m.report_only) return 'Exchange closed';
+    if (m.was_accepted === false) return 'No reply in time';
+    if (m.price && !(m.arrived && m.other_arrived)) return 'Check-in window closed';
+    return 'Missing confirmation';
+  }
+
+  function meetupRow(m, requestCount = 1) {
     const row = node('li', '');
+    row.id = 'mu-meetup-' + m.id;
+    row.tabIndex = -1;
     const info = node('div', '', 'mu-info');
     const actions = node('div', '', 'mu-actions');
-    const action = (key, label, primary = false) => {
+    const buyer = m.is_owner === (m.listing_type === 'buyer');
+    const action = (key, label, primary = false, container = actions) => {
       const b = node('button', label, primary ? 'mu-primary' : '');
       b.type = 'button';
       b.onclick = () => {
-        if (key === 'complete' || key === 'report' || (key === 'cancel' && m.status === 'accepted')) {
-          return askInRow(actions, b, m, key, buyer);
+        if (working || b.isConnected === false) return;
+        if (key === 'find') return findAnother(buyer);
+        if (['complete', 'report', 'block'].includes(key) || (key === 'cancel' && m.status === 'accepted')) {
+          return askInRow(container, b, m, key, buyer);
         }
-        return save('/' + m.id + '/' + key, {});
+        return save('/' + m.id + '/' + key, {}, m);
       };
-      actions.append(b);
+      container.append(b);
     };
-    const buyer = m.is_owner === (m.listing_type === 'buyer');
     const summary = !m.price ? 'Free' : money.format(m.price) + ' · ' + m.payment + ' in person';
     const bothHere = m.arrived && m.other_arrived;
     const labels = {
@@ -460,88 +519,140 @@
       completed: 'Completed', declined: 'Declined', canceled: 'Canceled', expired: 'Expired'
     };
     const title = m.flagged ? 'Exchange paused' : labels[m.status];
-    info.append(node('strong', title + ' · ' + m.hall + ' entrance' + (sandbox ? ' · #' + m.id : '')));
+    info.append(node('strong', title + ' · ' + m.hall + ' entrance · #' + m.id));
     info.append(node('p', formatDay(m.date) + ' at ' + clock(m.time) + ' ET'));
     info.append(node('p', (buyer ? 'Get swiped in' : 'Swipe them in') + ' · ' + summary));
-    if (m.status === 'pending' && !m.flagged && !m.report_only) {
+    row.append(info, actions);
+    const next = text => info.append(node('p', text, 'mu-next'));
+    if (m.flagged) {
+      next(m.my_issue ? 'Your report was saved. This swipe cannot be completed or relisted.'
+        : 'An issue was flagged. Don’t send money or use a swipe.');
+    } else if (m.report_only) {
+      next('Only reporting is available for this meetup.');
+    } else if (m.status === 'pending') {
       if (m.is_owner) {
-        info.append(node('p', m.price
-          ? 'Accepting reserves the swipe. Meet in person and check in together. Never pay in advance.'
-          : sandbox ? 'Accepting reserves this free swipe. Contact sharing is optional.'
-          : 'Accepting reserves this free swipe and shares both university email addresses.'));
+        if (requestCount > 1) info.append(node('p', requestCount + ' requests for the same listing (#' + m.listing_id + ').'));
+        next('Reply by ' + clock(m.time) + ' ET. Accepting reserves this swipe and closes other requests for this listing.');
+        if (m.price) info.append(node('p', 'Check in together at the entrance. Never pay in advance.'));
+        else info.append(node('p', sandbox ? 'Contact sharing is optional.' : 'Accepting shares both university email addresses.'));
+        const warning = overlap(m);
+        if (warning) info.append(node('p', warning, 'mu-warning'));
         action('accept', 'Accept', true);
         action('pass', 'Pass');
       } else {
+        next('Wait for acceptance before heading over. This request expires at ' + clock(m.time) + ' ET.');
         action('cancel', 'Withdraw');
       }
-    }
-    if (m.flagged) {
-      info.append(node('p', m.my_issue ? 'Your report was saved. This swipe cannot be completed or relisted.'
-        : 'An issue was flagged. Don’t send money or use a swipe.'));
-    } else if (m.report_only) {
-      info.append(node('p', 'Only reporting is available for this meetup.'));
     } else if (m.status === 'accepted') {
-      if (!sandbox && m.contact_email && (!m.price || bothHere)) {
+      if (m.completed) {
+        next('You confirmed this swipe. It counts once both students confirm.');
+      } else {
+        if (m.other_completed) info.append(node('p', 'The other student marked this swipe complete.'));
+        if (m.other_arrived) info.append(node('p', 'The other student checked in.'));
+        if (!m.can_check_in) {
+          next('Check-in opens ' + deadline(m, -15) + '.');
+        } else if (m.price && !bothHere && m.arrived) {
+          next('You’ve checked in. Waiting for the other student to check in.');
+        } else if (!m.price || bothHere) {
+          next(!m.price ? 'Confirm only after the free swipe. No payment is needed.'
+            : buyer ? 'Exchange payment and entry together. Confirm only once you’re in and have paid.'
+            : 'Check the cash or your own account. Confirm only after entry and payment. A screenshot isn’t proof.');
+          if (m.price) info.append(node('p', 'Check-ins are self-reported. Swipe Market cannot verify payment or entry.'));
+          if (!m.arrived) action('arrive', 'I’m here');
+          action('complete', 'Mark complete', true);
+        } else {
+          next('Check in together at the entrance. Never pay in advance.');
+          action('arrive', 'I’m here', true);
+        }
+        if (!bothHere) info.append(node('p', 'Compare meetup #' + m.id + ' in person to find each other.' + (sandbox ? ' Keep reply codes private.' : '')));
+        if (m.price && !m.arrived && !m.other_arrived) {
+          info.append(node('p', 'Once either of you checks in, neither can cancel.', 'mu-warning'));
+        }
+      }
+      info.append(node('p', 'Both must confirm by ' + deadline(m, 30) + '.'));
+      if (!m.price || (!m.arrived && !m.other_arrived)) action('cancel', 'Cancel meetup');
+      if (sandbox) contactOptions(row, m);
+      else if (m.contact_email && (!m.price || bothHere)) {
         const contact = node('a', m.contact_email);
         contact.href = 'mailto:' + encodeURIComponent(m.contact_email).replace('%40', '@');
-        info.append(contact);
+        const details = node('div', '', 'mu-contact');
+        details.append(node('strong', 'Your match’s university email'), contact);
+        row.append(details);
       }
-      if (m.price) {
-        info.append(node('p', !bothHere
-          ? 'Meet at the entrance before paying or swiping. Check in when you see each other. Never pay in advance.'
-          : buyer ? 'Exchange payment and entry together at the door. Confirm only if you got in and paid.'
-          : 'Exchange the swipe and payment together at the door. Check the cash or your own account. A screenshot isn’t proof.'));
-        if (bothHere) info.append(node('p', 'Check-ins are self-reported. Swipe Market cannot verify entry or payment.'));
-      }
-      if (m.other_arrived) info.append(node('p', 'The other student checked in.'));
-      if (m.completed) info.append(node('p', 'You confirmed this swipe. It counts once both students confirm.'));
-      else if (m.can_check_in) {
-        if (m.other_completed) info.append(node('p', 'The other student marked this swipe complete.'));
-        if (!m.arrived) action('arrive', 'I’m here', true);
-        else info.append(node('p', 'You’ve checked in.'));
-        if (m.price && !bothHere) {
-          info.append(node('p', m.arrived ? 'Waiting for the other check-in. Tap Refresh when they arrive.'
-            : 'Both students must check in to finish a paid exchange.'));
-        } else action('complete', 'Mark complete', m.arrived);
-      } else info.append(node('p', 'Check-in opens 15 minutes before the meetup and closes 30 minutes after.'));
-      if (!m.price || (!m.arrived && !m.other_arrived)) action('cancel', 'Cancel meetup');
-      if (sandbox) contactOptions(info, m);
+    } else if (['declined', 'expired', 'canceled'].includes(m.status)) {
+      if (m.status === 'expired') next(expiredReason(m) + '. This swipe didn’t count.');
+      if (m.status === 'canceled' && !m.is_owner) action('availability', 'Choose another time');
+      action('find', buyer ? 'Find another swipe' : 'Find another buyer');
     }
-    if (m.can_report) action('report', 'Report a problem');
-    row.append(info, actions);
+    if (m.can_report) {
+      action('report', 'Report a problem');
+      info.append(node('p', 'Report a problem through ' + deadline(m, 1440) + '.'));
+    }
+    if (!m.report_only && (m.status === 'accepted' || m.status === 'pending' || m.can_report)) {
+      const more = node('details', '', 'mu-secondary');
+      const options = node('div', '', 'mu-actions');
+      action('block', 'Block this match', false, options);
+      more.append(node('summary', 'More options'), options);
+      row.append(more);
+    }
     return row;
   }
 
-  function render(meetups) {
-    const previouslyAccepted = new Set(current.filter(m => m.status === 'accepted').map(m => m.id));
-    if (meetups.some(m => m.status === 'completed' && previouslyAccepted.has(m.id))) {
-      announce('Swipe complete. Both students confirmed.');
+  function render(meetups, preserveNotice = false) {
+    const prior = new Map(current.map(m => [m.id, m.status]));
+    const ended = meetups.find(m => ['accepted', 'pending'].includes(prior.get(m.id)) &&
+      !['accepted', 'pending'].includes(m.status));
+    const latest = meetups.reduce((last, m) => !last || last.id < m.id ? m : last, null);
+    // A returning student may have missed the transition while the tab was closed.
+    const recent = !current.length && latest && ['declined', 'expired', 'canceled'].includes(latest.status) &&
+      (latest.can_report || latest.date >= easternNow().today) ? latest : null;
+    const changed = ended || recent;
+    if (changed && !preserveNotice) {
       history.open = true;
-    }
-    if (meetups.some(m => m.status === 'canceled' && previouslyAccepted.has(m.id))) {
-      announce('A confirmed meetup was canceled.');
-      offerReload();
+      if (changed.status === 'completed') announce('Swipe complete. Both students confirmed.');
+      else if (!changed.flagged && !changed.report_only) {
+        const outcome = changed.status === 'expired' ? expiredReason(changed)
+          : changed.status === 'declined' ? 'Request declined'
+          : prior.get(changed.id) === 'accepted' ? 'Meetup canceled' : 'Request canceled';
+        announce(outcome + ' · ' + changed.hall + ' at ' + clock(changed.time) + ' ET. See Past meetups for options.');
+      }
     }
     current = meetups;
     const open = [], past = [];
+    const pending = new Set();
+    const unavailable = new Set();
+    const groups = new Map();
     for (const m of meetups) {
-      const show = ['pending', 'accepted'].includes(m.status);
-      (show ? open : past).push(m);
+      const key = m.listing_type + ':' + m.listing_id;
+      if (m.status === 'pending') {
+        if (!m.is_owner) pending.add(key);
+        if (!groups.has(key)) {
+          const group = [];
+          groups.set(key, group);
+          open.push(group);
+        }
+        groups.get(key).push(m);
+      } else if (m.status === 'accepted') open.push([m]);
+      else past.push(m);
+      if (['accepted', 'completed'].includes(m.status)) unavailable.add(key);
     }
-    active.replaceChildren(...open.map(meetupRow));
-    history.querySelector('ul').replaceChildren(...past.map(meetupRow));
+    active.replaceChildren(...open.flatMap(group => group.map(m => meetupRow(m, group.length))));
+    history.querySelector('ul').replaceChildren(...past.map(m => meetupRow(m)));
     history.hidden = !past.length;
     history.querySelector('summary').textContent = 'Past meetups (' + past.length + ')';
     panel.hidden = !sandbox && !meetups.length && !status.textContent;
 
-    // The inbox is not an inventory feed. An expired reservation, a truncated
-    // history or a canceled, partially completed swipe may still be unavailable.
-    // Only a fresh page load can safely restore a previously reserved card.
-    const unavailable = new Set(meetups.filter(m => ['accepted', 'completed'].includes(m.status))
-      .map(m => m.listing_type + ':' + m.listing_id));
+    // A fresh listing response is required before restoring reserved inventory.
     document.querySelectorAll('.market-card .contact-button').forEach(button => {
       const key = button.dataset.listingType + ':' + button.dataset.listingId;
       if (unavailable.has(key)) button.closest('.market-card').dataset.reserved = 'true';
+      if (pending.has(key)) {
+        button.dataset.proposalLabel ??= button.textContent.trim();
+        button.textContent = 'View request';
+      } else if (button.dataset.proposalLabel) {
+        button.textContent = button.dataset.proposalLabel;
+        delete button.dataset.proposalLabel;
+      }
     });
     document.dispatchEvent(new CustomEvent('meetups:change'));
   }
@@ -589,7 +700,7 @@
       if (changed || previousChannels !== channels) clearReply(true);
       if (manual || changed || previousChannels !== channels || status.classList.contains('mu-error')) {
         if (!preserveNotice) announce('');
-        render(data.meetups);
+        render(data.meetups, preserveNotice);
       }
     } catch (err) {
       if (controller === reading) announce(err.message, true);
@@ -605,15 +716,19 @@
     const original = [...actions.children];
     const complete = action === 'complete';
     const report = action === 'report';
+    const block = action === 'block';
     const prompt = !m.price ? 'Did the swipe take place?'
       : buyer ? 'Did you get in and pay ' + money.format(m.price) + '?'
       : 'Did you swipe them in and receive ' + money.format(m.price) + '?';
-    const question = node('strong', report ? 'What happened?' : complete ? prompt : 'Cancel for both students?');
+    const question = node('strong', block ? 'Block this match?' : report ? 'What happened?' : complete ? prompt : 'Cancel for both students?');
     const back = node('button', 'Go back');
-    const yes = node('button', report ? 'Save report' : complete ? 'Confirm swipe' : 'Yes, cancel meetup', 'mu-primary');
+    const yes = node('button', block ? 'Yes, block match' : report ? 'Save report' : complete ? 'Confirm swipe' : 'Yes, cancel meetup', 'mu-primary');
     back.type = yes.type = 'button';
     const choices = [];
     let reason;
+    if (block) {
+      choices.push(node('p', 'This hides your listings and contact details from each other and cancels open requests and cancelable meetups between you. Paid meetups already checked in or flagged stay open for reports only. Previously saved contact details can’t be recalled.'));
+    }
     if (report) {
       reason = node('select', '');
       reason.setAttribute('aria-label', 'Reason for reporting');
@@ -626,7 +741,7 @@
       reason.append(new Option('We couldn’t finish the exchange', 'no_exchange'));
       yes.disabled = true;
       reason.onchange = () => { yes.disabled = !reason.value; };
-      choices.push(reason, node('p', 'This pauses the exchange and records the issue. Your reason stays private. Swipe Market can’t reverse a payment.'));
+      choices.push(reason, node('p', 'This pauses the exchange for both students and prevents completion or relisting. Your reason stays private. Swipe Market can’t reverse a payment.'));
     }
     function restore() {
       actions.onkeydown = null;
@@ -640,35 +755,69 @@
     yes.onclick = () => {
       if (report && !reason.value) return;
       restore();
-      return save('/' + m.id + '/' + action, report ? {reason: reason.value} : {});
+      return save('/' + m.id + '/' + action, report ? {reason: reason.value} : {}, m);
     };
     actions.replaceChildren(question, ...choices, back, yes);
     (reason || back).focus();
   }
 
-  async function save(path, payload) {
+  function receipt(path, payload, meetup, previous) {
+    const key = path.split('/').pop();
+    switch (key) {
+      case 'share': return payload.email || payload.phone ? 'Contact sharing updated for this meetup.' : 'You stopped sharing your contact details.';
+      case 'report': return 'Report saved. This exchange is paused.';
+      case 'complete': return meetup.status === 'completed' ? 'Swipe complete. Both students confirmed.' : 'Your confirmation was saved. Waiting for your match.';
+      case 'accept': return 'Meetup accepted. The swipe is reserved.';
+      case 'arrive': return 'You checked in at ' + meetup.hall + '.';
+      case 'pass': return 'You declined this request.';
+      case 'cancel': return previous?.status === 'pending' ? 'Request withdrawn.' : 'Meetup canceled for both students. Reload listings to check availability.';
+      default: return 'Proposal sent. You’ll see the reply here.';
+    }
+  }
+
+  async function save(path, payload, previous) {
     if (working) return;
     working = true;
     clearReply(true);
     // A pre-mutation response must never overwrite a newer accepted/canceled meetup.
     reading?.abort();
     reading = null;
-    const controls = [...panel.querySelectorAll('button'), ...form.elements].filter(el => !el.disabled);
+    const controls = [...panel.querySelectorAll('button'), ...(dialog.open ? form.elements : [])].filter(el => !el.disabled);
     controls.forEach(el => el.disabled = true);
     error.textContent = '';
     try {
-      const {meetup, notification_sent} = await api(path, payload, new AbortController());
+      const {meetup, notification_sent, listing} = await api(path, payload, new AbortController());
+      if (path.endsWith('/availability')) {
+        openProposal(listing, previous);
+        return;
+      }
+      if (path.endsWith('/block')) {
+        // A block affects every shared meetup. Remove all contact details
+        // immediately, even if the subsequent inbox fetch fails.
+        renderPreview({});
+        render([]);
+        announce('Match blocked. Reload listings to update your feed.');
+        showPanel();
+        return;
+      }
       if (dialog.open) dialog.close();
-      announce(path.endsWith('/share') ? (payload.email || payload.phone ? 'Contact sharing updated for this meetup.' : 'Contact sharing stopped for this meetup.')
-        : meetup.my_issue ? 'Report saved. This exchange is paused.'
-        : meetup.status === 'accepted' && meetup.completed ? 'Your confirmation was saved.'
-        : path ? 'Meetup updated.' : 'Proposal sent. You’ll see the reply here.');
       render([meetup, ...current.filter(m => m.id !== meetup.id)]);
+      announce(receipt(path, payload, meetup, previous));
       if (notification_sent === false && !sandbox) status.append(' Email was not sent.');
       showPanel();
     } catch (err) {
       if (dialog.open) error.textContent = err.message;
-      else announce(err.message, true);
+      else {
+        announce(err.message, true);
+        if (path.endsWith('/availability')) {
+          const buyer = previous.is_owner === (previous.listing_type === 'buyer');
+          const another = node('button', buyer ? 'Find another swipe' : 'Find another buyer');
+          another.type = 'button';
+          another.onclick = () => findAnother(buyer);
+          status.append(' ', another);
+        }
+        showPanel();
+      }
     } finally {
       working = false;
       controls.forEach(el => el.disabled = false);

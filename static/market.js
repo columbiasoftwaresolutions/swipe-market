@@ -10,7 +10,11 @@
   };
   const list = byId('market-list');
   const remember = byId('market-remember');
+  const availableNow = byId('market-now');
+  const freeNow = byId('market-free-now');
+  const ownLink = byId('market-own-link');
   const storageKey = 'swipe-market.filters.v1';
+  const resumeKey = 'swipe-market.resume-filters.v1';
   const nyTime = new Intl.DateTimeFormat('en-US', {
     timeZone: 'America/New_York', hourCycle: 'h23', hour: '2-digit', minute: '2-digit',
     year: 'numeric', month: '2-digit', day: '2-digit',
@@ -80,7 +84,8 @@
       && timePattern.test(start) && timePattern.test(end) && start < end
       && price.trim() !== '' && Number.isFinite(+price) && +price >= 0;
     if (valid) el.querySelector('.market-range').textContent = timeLabel(start) + ' – ' + timeLabel(end);
-    return {el, type, day, start, end, valid, price: +price, halls: choices(halls), methods: choices(payment)};
+    const own = el.querySelector('.listing-actions').dataset.isOwner === 'true';
+    return {el, type, day, start, end, valid, own, price: +price, halls: choices(halls), methods: choices(payment)};
   });
 
   function currentFilters() {
@@ -115,16 +120,45 @@
       // contact and owner handlers as well as keyboard focus intact.
       if (list.children[i] !== el) list.insertBefore(el, list.children[i]);
     }
-    const count = visible.length;
+    // Keep owner controls reachable without counting a student's own post as a match.
+    const mine = visible.filter(row => row.own);
+    ownLink.hidden = !mine.length;
+    if (mine.length) {
+      ownLink.textContent = mine.length === 1 ? 'View your listing' : 'View your listings (' + mine.length + ')';
+      ownLink.dataset.target = mine[0].el.id;
+    }
+    const count = visible.length - mine.length;
     const description = count + (buying ? ' swipe offer' : ' buyer request') + (count === 1 ? '' : 's');
     if (byId('market-count').textContent !== description) byId('market-count').textContent = description;
     byId('market-empty').hidden = count !== 0;
-    const action = buying ? 'Post a request' : 'Post an offer';
-    byId('market-empty-copy').textContent = buying
-      ? 'Try a different time or let others know when you need a swipe.'
-      : 'Try a different time or let others know when you can swipe them in.';
-    byId('market-empty-post').href = '/post_listings?type=' + (buying ? 'buyer' : 'seller');
-    byId('market-empty-post').textContent = action;
+    if (!count) {
+      byId('market-empty-title').textContent = mine.length
+        ? 'No matching ' + (buying ? 'offers' : 'requests') + ' from other students'
+        : 'No matching ' + (buying ? 'swipe offers' : 'requests');
+      byId('market-empty-copy').textContent = buying
+        ? 'Post a request so someone can offer you a swipe.'
+        : 'Post an offer so someone can request your swipe.';
+    }
+  }
+
+  ownLink.addEventListener('click', () => {
+    const card = byId(ownLink.dataset.target);
+    if (!card || card.hidden) return;
+    card.scrollIntoView({block: 'center'});
+    card.querySelector('.edit-button').focus();
+  });
+
+  function updatePostLinks(filter) {
+    // The feed shows the opposite side of the transaction.
+    const buying = filter.type === 'seller';
+    const params = new URLSearchParams({type: buying ? 'buyer' : 'seller'});
+    if (filter.hall !== 'Any') params.set('hall', filter.hall);
+    if (filter.date !== 'all') params.set('date', filter.date);
+    if (filter.payment !== 'Any') params.set('payment', filter.payment);
+    const href = '/post_listings?' + params;
+    byId('postListingsButton').href = href;
+    byId('market-empty-post').href = href;
+    byId('market-empty-post').textContent = buying ? 'Post a request' : 'Post an offer';
   }
 
   function updateFilters(save) {
@@ -136,7 +170,12 @@
       if (selected) byId('market-results').setAttribute('aria-labelledby', tab.id);
     }
     byId('price-sort-label').textContent = filter.type === 'seller' ? 'Lowest price' : 'Highest offer';
-    byId('market-reset').disabled = !Object.values(fields).some(field => field.selectedIndex > 0);
+    const filtered = Object.values(fields).some(field => field.selectedIndex > 0);
+    byId('market-reset').disabled = !filtered;
+    byId('market-empty-reset').hidden = !filtered;
+    availableNow.setAttribute('aria-pressed', String(filter.date === 'now' && filter.payment !== 'Free'));
+    freeNow.setAttribute('aria-pressed', String(filter.date === 'now' && filter.payment === 'Free'));
+    updatePostLinks(filter);
     if (save && remember.checked) {
       try {
         localStorage.setItem(storageKey, JSON.stringify(filter));
@@ -168,9 +207,30 @@
     });
   }
   for (const field of Object.values(fields)) field.addEventListener('change', () => updateFilters(true));
-  byId('market-reset').addEventListener('click', () => {
+  for (const shortcut of [availableNow, freeNow]) {
+    shortcut.addEventListener('click', () => {
+      const free = shortcut === freeNow;
+      const toggleOff = fields.date.value === 'now' && (fields.payment.value === 'Free') === free;
+      fields.date.value = toggleOff ? 'all' : 'now';
+      if (free || fields.payment.value === 'Free') fields.payment.value = free && !toggleOff ? 'Free' : 'Any';
+      updateFilters(true);
+    });
+  }
+  function resetFilters() {
     for (const field of Object.values(fields)) field.selectedIndex = 0;
     updateFilters(true);
+  }
+  byId('market-reset').addEventListener('click', resetFilters);
+  byId('market-empty-reset').addEventListener('click', () => {
+    resetFilters();
+    byId('market-results').focus();
+  });
+  byId('market-empty-alert')?.addEventListener('click', () => {
+    // Open the existing consent step so a saved alert is never silently replaced.
+    const alert = byId('match-alert');
+    alert.open = true;
+    byId('match-alert-title').focus();
+    alert.scrollIntoView({block: 'nearest'});
   });
   remember.addEventListener('change', () => {
     if (!remember.checked) {
@@ -192,15 +252,17 @@
     if (event.clientX < rect.left || event.clientX > rect.right ||
         event.clientY < rect.top || event.clientY > rect.bottom) help.close();
   });
+  function restoreFilters(stored) {
+    if (!stored || !['buyer', 'seller'].includes(stored.type)) return false;
+    feed.dataset.type = stored.type;
+    for (const [key, field] of Object.entries(fields)) {
+      if ([...field.options].some(option => option.value === stored[key])) field.value = stored[key];
+    }
+    return true;
+  }
   try {
     const stored = JSON.parse(localStorage.getItem(storageKey));
-    if (stored && ['buyer', 'seller'].includes(stored.type)) {
-      remember.checked = true;
-      feed.dataset.type = stored.type;
-      for (const [key, field] of Object.entries(fields)) {
-        if ([...field.options].some(option => option.value === stored[key])) field.value = stored[key];
-      }
-    }
+    if (restoreFilters(stored)) remember.checked = true;
   } catch { /* Unavailable storage is fine. Filtering remains local. */ }
 
   const target = /^#listing-(buyer|seller)-\d+$/.exec(location.hash);
@@ -211,12 +273,23 @@
     feed.dataset.type = requested;
     for (const field of Object.values(fields)) field.selectedIndex = 0;
   }
+  try {
+    // A sign-in or explicit inventory refresh can resume a search once, even
+    // if the user did not opt into remembering it on this device.
+    const raw = sessionStorage.getItem(resumeKey);
+    sessionStorage.removeItem(resumeKey);
+    const saved = JSON.parse(raw);
+    const age = Date.now() - saved?.ts;
+    if (!target && age >= 0 && age < 10 * 60 * 1000) restoreFilters(saved);
+  } catch { /* Ignore inaccessible storage and malformed data. */ }
   updateFilters(false);
   if (target) {
     const card = byId(location.hash.slice(1));
     if (!card || card.hidden) byId('market-unavailable').hidden = false;
   }
   document.addEventListener('meetups:change', showListings);
+  feed.dataset.ready = 'true';
+  document.dispatchEvent(new CustomEvent('market:ready'));
   document.addEventListener('visibilitychange', () => { if (!document.hidden) showListings(); });
   setInterval(() => { if (!document.hidden) showListings(); }, 30000);
 })();

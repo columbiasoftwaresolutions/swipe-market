@@ -5,21 +5,69 @@ const element = id => document.getElementById(id);
 const profileMenu = element('profile-menu');
 const profileIcon = element('profile-icon');
 const pendingKey = 'swipe-market.pending';
+const filterKey = 'swipe-market.resume-filters.v1';
 let account = null;
 let checking = true;
+let waitingToPost = false;
+let failedScript;
 
-function notice(message) {
+function notice(message, scroll = true) {
   const target = element('account-notice');
+  const actions = document.querySelector('.lf-actions');
+  if (actions) {
+    actions.before(target);
+    document.querySelector('.lf-signin').hidden = true;
+  }
   target.hidden = false;
   target.textContent = message;
-  target.scrollIntoView({block: 'nearest'});
+  if (scroll) target.scrollIntoView({block: 'nearest'});
+  return target;
 }
+
+// Retry only the failed provider script so a student never loses the draft.
+function googleUnavailable(scroll) {
+  const target = notice('Sign in with Google is unavailable. Check your connection. ', scroll);
+  const retry = document.createElement('button');
+  retry.type = 'button';
+  retry.textContent = 'Try again';
+  retry.onclick = () => {
+    const script = document.createElement('script');
+    script.src = failedScript.src;
+    script.onload = () => {
+      target.hidden = true;
+      const hint = document.querySelector('.lf-signin');
+      if (hint && !account) hint.hidden = false;
+    };
+    target.textContent = 'Loading Google sign-in…';
+    const previous = failedScript;
+    failedScript = null;
+    previous.replaceWith(script);
+  };
+  target.append(retry);
+}
+
+document.addEventListener('error', event => {
+  const script = event.target;
+  if (script?.tagName !== 'SCRIPT' || !script.src.endsWith('//accounts.google.com/gsi/client')) return;
+  failedScript = script;
+  if (!account && !checking) googleUnavailable(false);
+}, true);
+
+class SignInError extends Error {}
 
 async function requestJSON(url, data) {
   const options = data === undefined ? {} : {
     method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(data)
   };
   const res = await fetch(url, options);
+  if (!res.redirected && !res.ok && url === '/api/auth/google') {
+    const {error} = await res.json();
+    if (res.status === 403 && error === 'This test site is invite only.') {
+      throw new SignInError('Use the Columbia or Barnard account invited to this test site.');
+    }
+    if (res.status === 401) throw new SignInError('Choose your Columbia or Barnard Google account to continue.');
+    if (res.status === 403) throw new SignInError('This account is unavailable.');
+  }
   if (res.redirected || !res.ok) throw new Error('Request failed');
   return res.json();
 }
@@ -50,14 +98,37 @@ function drawAccount() {
 function requireSignIn(event) {
   if (account?.has_profile) return true;
   event?.preventDefault();
+  if (element('listingForm')) waitingToPost = true;
   if (account) {
     showWelcome();
+  } else if (failedScript) {
+    googleUnavailable(true);
   } else {
     notice(checking ? 'Checking your sign-in. Please try again in a moment.'
-      : 'Sign in above with your Columbia or Barnard account to continue.');
+      : waitingToPost ? 'Sign in with your Columbia or Barnard account. Your listing is still here.'
+      : 'Sign in with your Columbia or Barnard account to review this swipe.');
     element('g_id_signin').scrollIntoView({block: 'center'});
   }
   return false;
+}
+
+function finishSignIn() {
+  if (element('market-feed')) {
+    // Recheck ownership and blocks on the server. Restore this view once,
+    // independently of the student's preference for saving filters long term.
+    try {
+      const filters = {type: element('market-feed').dataset.type, ts: Date.now()};
+      for (const key of ['hall', 'date', 'payment', 'sort']) filters[key] = element('market-' + key).value;
+      sessionStorage.setItem(filterKey, JSON.stringify(filters));
+    } catch { /* Storage is optional. */ }
+    location.reload();
+  } else if (element('listingForm')) {
+    const expired = element('expired-signin');
+    if (expired) expired.hidden = true;
+    notice('You’re signed in. Review your listing before submitting.', waitingToPost);
+    if (waitingToPost) element('post-listing-submit').focus();
+    waitingToPost = false;
+  } else location.reload();
 }
 
 function showWelcome() {
@@ -85,8 +156,7 @@ element('welcome-form').addEventListener('submit', async event => {
     account.name = result.name;
     element('welcome').close();
     drawAccount();
-    if (element('market-feed')) location.reload();
-    else notice('You’re signed in. Check your listing and submit when ready.');
+    finishSignIn();
   } catch {
     error.textContent = 'Could not save your name. Try again or sign in again.';
   } finally {
@@ -102,10 +172,9 @@ async function handleCredentialResponse(response) {
     account = info;
     drawAccount();
     if (!info.has_profile) showWelcome();
-    else if (element('market-feed')) location.reload(); // Re-check ownership and blocks.
-    else notice('You’re signed in. Your form is ready.');
-  } catch {
-    notice('Could not sign in. Try again with your Columbia or Barnard account.');
+    else finishSignIn();
+  } catch (error) {
+    notice(error instanceof SignInError ? error.message : 'Could not sign in. Check your connection and try again.');
   } finally {
     checking = false;
   }
@@ -115,6 +184,7 @@ async function handleSignOut() {
   try {
     await requestJSON('/api/auth/logout', {});
     forgetPending();
+    try { sessionStorage.removeItem(filterKey); } catch { /* Storage is optional. */ }
     window.google?.accounts?.id?.disableAutoSelect?.();
     location.replace('/');
   } catch {
@@ -152,6 +222,9 @@ function closeForm() {
 }
 
 async function prepareListings() {
+  if (element('market-feed').dataset.ready !== 'true') {
+    await new Promise(resolve => document.addEventListener('market:ready', resolve, {once: true}));
+  }
   const buttons = [...document.querySelectorAll('.contact-button')];
   if (!window.proposeMeetup) {
     try {
@@ -172,10 +245,13 @@ async function prepareListings() {
   let pending;
   try { pending = JSON.parse(sessionStorage.getItem(pendingKey)); } catch { return; }
   forgetPending();
-  if (!pending || !(Date.now() - pending.at < 10 * 60 * 1000)) return;
+  if (!pending || !Number.isFinite(pending.at) || pending.at > Date.now() ||
+      Date.now() - pending.at >= 10 * 60 * 1000) return;
   const selected = buttons.find(button => button.dataset.listingType === pending.listingType
     && button.dataset.listingId === pending.listingId);
-  if (selected && !selected.disabled && selected.nextElementSibling?.dataset.isOwner !== 'true') {
+  if (selected && !selected.disabled && !selected.closest('.market-card').hidden &&
+      selected.nextElementSibling?.dataset.isOwner !== 'true') {
+    selected.focus();
     openForm(selected);
   } else notice('That listing is no longer available or you’ve already contacted it.');
 }
@@ -225,7 +301,10 @@ async function initializeAccount() {
     if (account) return; // A Google callback already finished.
     account = info.authenticated ? info : null;
     drawAccount();
-    if (!account) return;
+    if (!account) {
+      if (failedScript) googleUnavailable(false);
+      return;
+    }
     if (!account.has_profile) showWelcome();
     else if (element('market-feed')) await prepareListings();
   } catch {
