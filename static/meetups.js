@@ -17,7 +17,11 @@
   const money = new Intl.NumberFormat('en-US', {style: 'currency', currency: 'USD'});
   let selected, reading, working = false;
   let current = [];
-  let lastPreview;
+  let lastPreview, channels;
+  const byId = id => document.querySelector('#mu-' + id);
+  const validPhone = value => typeof value === 'string' && /^\+[1-9][0-9]{7,14}$/.test(value);
+  const validEmail = value => typeof value === 'string' && /^[a-z0-9._+-]+@[a-z0-9.-]+\.[a-z]{2,}$/i.test(value);
+  const emailLink = address => 'mailto:' + encodeURIComponent(address).replace('%40', '@');
   const renderDelivery = sandbox && deliverySettings();
 
   function node(tag, text, className) {
@@ -27,8 +31,8 @@
     return el;
   }
 
-  // Only preconfigured testers have a delivery object. Never submit an
-  // address or number, and never infer permission from profile information.
+  // Only the server supplies destinations. Saving delivery choices never
+  // shares contact details with a match or reads an editable profile number.
   function deliverySettings() {
     const group = document.querySelector('#mu-delivery');
     const sms = document.querySelector('#mu-sms');
@@ -46,24 +50,57 @@
           (!sms_available && !email_available)) return null;
       if (sms_available && (typeof phone_suffix !== 'string' || !/^[0-9]{4}$/.test(phone_suffix))) return null;
       return {sms_available, email_available, phone_suffix: sms_available ? phone_suffix : '',
-        sms: sms_available && value.sms, email: email_available && value.email};
+        revision: value.revision,
+        sms: sms_available && value.sms, email: email_available && value.email,
+        simulated: value.simulated, offline: value.offline === true,
+        sms_replies: value.sms_replies === true, email_replies: value.email_replies === true,
+        sms_to: sms_available && value.sms_replies === true && validPhone(value.sms_to) ? value.sms_to : null,
+        email_to: email_available && value.email_replies === true && validEmail(value.email_to) ? value.email_to : null};
     }
 
     function render(value, force = false) {
       value = settings(value);
       // Don't erase a choice in progress on a regular inbox refresh.
       if (!force && JSON.stringify(saved) === JSON.stringify(value)) return;
-      saved = value;
+      saved = channels = value;
+      const simulated = saved?.simulated;
       group.disabled = group.hidden = !saved;
       sms.disabled = document.querySelector('#mu-sms-choice').hidden = !saved?.sms_available;
       email.disabled = document.querySelector('#mu-email-choice').hidden = !saved?.email_available;
-      document.querySelector('#mu-text-terms').hidden = sms.disabled;
+      byId('text-terms').hidden = sms.disabled || simulated === true;
+      byId('delivery-title').textContent = 'Text and email updates' + (simulated ? ' · Simulation' : '');
+      byId('consent-note').textContent = simulated
+        ? 'Try opting in here or reply START below. No texts or emails will be sent. Contact sharing is separate.'
+        : 'Choose how to receive real Swipe Market test updates. Frequency varies. You can opt out anytime. Your match won’t get your contact details unless you choose to share.';
+      byId('email-label').textContent = simulated ? 'Email preview' : 'University email';
+      const compose = byId('compose');
+      compose.replaceChildren();
+      if (saved && simulated === false && (saved.sms_to || saved.email_to)) {
+        compose.append(node('p', 'Send START and reply YES with the code. Send STATUS for updates or STOP to opt out of that channel. To stop sharing contact details, send HIDE with a meetup code or HIDE ALL for every match.'));
+        if (saved.sms_to) {
+          const text = node('a', 'Text START');
+          text.href = 'sms:' + saved.sms_to + '?body=START';
+          compose.append(text);
+        }
+        if (saved.email_to) {
+          const email = node('a', 'Email START');
+          email.href = emailLink(saved.email_to) + '?subject=Swipe%20Market&body=START';
+          compose.append(email);
+        }
+      }
+      byId('reply').hidden = simulated !== true;
+      byId('option-sms').disabled = sms.disabled;
+      byId('option-email').disabled = email.disabled;
+      const picker = byId('reply-channel');
+      if (!(picker.value === 'email' && !email.disabled)) picker.value = sms.disabled && !email.disabled ? 'email' : 'sms';
+      clearReply(true);
       sms.checked = saved?.sms ?? false;
       email.checked = saved?.email ?? false;
       document.querySelector('#mu-suffix').textContent = saved?.phone_suffix || '';
       feedback.textContent = '';
-      note.textContent = saved
-        ? 'Latest updates for each meetup. Enabled channels can receive real messages. Previews don’t confirm delivery.'
+      note.textContent = simulated
+        ? 'Send START, then YES with your code. Choose a reply or enter a command. STATUS checks meetups. STOP turns off this channel. HIDE with a meetup code stops sharing contact details with one match. HIDE ALL stops sharing with everyone.'
+        : saved ? 'Latest updates for each meetup. Enabled channels can receive real messages. Previews don’t confirm delivery.'
         : 'Latest text and email for each meetup. Nothing is sent.';
       stopButton.hidden = !sms.checked && !email.checked;
       saveButton.disabled = true;
@@ -84,14 +121,18 @@
       feedback.textContent = 'Saving…';
       try {
         const result = await api('/delivery', {
+          ...(Number.isInteger(saved.revision) ? {revision: saved.revision} : {}),
           sms: saved.sms_available && choices.sms,
           email: saved.email_available && choices.email
         }, new AbortController());
+        if (panel.isConnected === false) return;
         render(result.delivery, true);
         if (!saved) throw new Error('Delivery settings are unavailable.');
-        feedback.textContent = saved.sms || saved.email
-          ? 'Saved. Your selected channels can receive real messages.' : 'Meetup updates are off.';
+        feedback.textContent = !saved.sms && !saved.email ? 'Meetup updates are off.'
+          : saved.simulated ? 'Saved for this simulation only. Nothing was sent.'
+          : 'Saved. Your selected channels can receive real messages.';
       } catch (err) {
+        if (panel.isConnected === false) return;
         if (saved) {
           render(saved, true);
           feedback.textContent = 'Couldn’t confirm your choices. Refresh to check your settings.';
@@ -99,6 +140,7 @@
       } finally {
         group.disabled = !saved;
         working = false;
+        if (panel.isConnected !== false && saved?.simulated) refresh(true, true);
       }
     }
     saveButton.onclick = () => !saveButton.disabled && update({sms: sms.checked, email: email.checked});
@@ -107,7 +149,7 @@
       render(value);
       // The server selects a single due update for this tester and deduplicates
       // attempts. Never schedule local retries or let a send block the inbox.
-      if (due === true && (saved?.sms || saved?.email)) {
+      if (due === true && !saved?.simulated && (saved?.sms || saved?.email)) {
         fetch('/api/meetups/delivery/check', {
           method: 'POST', headers: {'Content-Type': 'application/json'}, body: '{}', redirect: 'error'
         }).catch(() => {});
@@ -116,53 +158,121 @@
     };
   }
 
-  function renderPreview({wallet, messages = [], delivery, delivery_due}) {
+  function renderPreview({messages, delivery, delivery_due}) {
     if (!sandbox) return;
-    const channels = renderDelivery(wallet && delivery, delivery_due);
+    const available = Array.isArray(messages);
+    renderDelivery(available && delivery, delivery_due);
     const showSMS = channels?.sms_available ?? true;
     const showEmail = channels?.email_available ?? true;
     const section = document.querySelector('#mu-sandbox');
-    const balance = document.querySelector('#mu-wallet');
     const inbox = document.querySelector('#mu-messages');
-    const snapshot = JSON.stringify([wallet, messages, showSMS, showEmail]);
+    const snapshot = JSON.stringify([messages, channels]);
     if (snapshot === lastPreview) return;
     lastPreview = snapshot;
-    section.hidden = !wallet;
-    if (!wallet) {
-      balance.replaceChildren();
+    clearReply(!available);
+    section.hidden = !available;
+    if (!available) {
       inbox.replaceChildren();
       document.querySelector('#mu-inbox').open = false;
       return;
     }
     panel.hidden = false;
-    balance.replaceChildren(...['available', 'held', 'earned'].map(label =>
-      node('span', money.format(wallet[label + '_cents'] / 100) + ' ' + label)));
     const label = showSMS && showEmail ? 'Text and email' : showSMS ? 'Text' : 'Email';
-    document.querySelector('#mu-message-count').textContent = label + ' previews (' + messages.length + ')';
+    byId('message-count').textContent = (channels?.simulated ? 'Try replies by ' + label.toLowerCase() : label + ' previews') +
+      (messages.length ? ' (' + messages.length + ')' : '');
     inbox.replaceChildren(...messages.map(message => {
       const item = node('li', '');
       item.append(node('strong', message.subject));
-      if (showSMS) item.append(node('small', 'Text message (SMS)'), node('p', message.sms));
-      if (showEmail) item.append(node('small', 'Email'), node('p', message.email));
+      for (const channel of ['sms', 'email']) {
+        if (!(channel === 'sms' ? showSMS : showEmail)) continue;
+        item.append(node('small', channel === 'sms' ? 'Text message (SMS)' : 'Email'), node('p', message[channel]));
+        if (channels?.simulated === true) {
+          const actions = node('div', '', 'mu-actions');
+          quickReplies(actions, channel, message.commands?.[channel]);
+          item.append(actions);
+        }
+      }
       return item;
     }));
   }
 
-  function holdSummary(hold, buyer) {
-    const amount = money.format(hold.amount_cents / 100);
-    const states = {
-      pending: 'No test funds held yet.',
-      held: amount + ' held in ' + (buyer ? 'your' : 'the buyer’s') + ' test wallet.',
-      disputed: (hold.reason === 'unconfirmed' ? 'Missing confirmation. ' : '') +
-        amount + ' in test funds frozen for review.',
-      refunded: (hold.reason === 'no_show' ? 'Check-in window closed. ' : '') +
-        amount + ' refunded to ' + (buyer ? 'your' : 'the buyer’s') + ' test wallet.',
-      released: amount + ' released to ' + (buyer ? 'the seller’s' : 'your') + ' test wallet.',
-      void: 'No test funds were taken.'
-    };
-    const label = node('p', states[hold.state], 'mu-hold');
-    label.dataset.state = hold.state;
-    return label;
+  function clearReply(clearDraft = false) {
+    if (!sandbox) return;
+    byId('response').textContent = '';
+    byId('suggestions').replaceChildren();
+    if (clearDraft) byId('command').value = '';
+  }
+
+  function quickReplies(container, channel, commands) {
+    if (!Array.isArray(commands)) return;
+    for (const command of commands) {
+      if (typeof command !== 'string' || !command.trim() || command.length > 80 || /[\r\n]/.test(command)) continue;
+      const button = node('button', command);
+      button.type = 'button';
+      button.dataset.channel = channel;
+      button.dataset.command = command;
+      button.onclick = () => button.isConnected !== false && reply(channel, command);
+      container.append(button);
+    }
+  }
+
+  async function reply(channel, command) {
+    if (working || channels?.simulated !== true || !['sms', 'email'].includes(channel) ||
+        !channels[channel + '_available'] || !command?.trim()) return;
+    working = true;
+    reading?.abort();
+    reading = null;
+    clearReply(true);
+    const output = byId('response');
+    const picker = byId('reply-channel');
+    picker.value = channel;
+    picker.disabled = byId('command').disabled = true;
+    output.textContent = 'Checking your reply…';
+    try {
+      const result = await api('/reply', {channel, command: command.trim()}, new AbortController());
+      if (panel.isConnected === false) return;
+      // A reply can change the student’s preferences, contact access,
+      // proposals and available commands in one transaction.
+      const data = await api('', null, new AbortController());
+      if (panel.isConnected === false) return;
+      renderPreview(data);
+      render(data.meetups);
+      if (channels?.simulated !== true || !channels[channel + '_available']) return;
+      let {reply: text, commands} = result;
+      if (result.confirmation_for != null && (!channels[channel] || !data.meetups.some(m =>
+        m.id === result.confirmation_for && m.status === 'accepted' && !m.flagged && !m.report_only))) {
+        text = 'This confirmation is no longer available. Send STATUS for updates.';
+        commands = [];
+      }
+      if (result.meeting_id != null) {
+        // A match can hide contact details between the reply and this refresh.
+        const latest = data.messages?.find(item => item.meeting_id === result.meeting_id);
+        text = latest?.[channel] || 'This meetup is no longer in your previews. Send STATUS for updates.';
+        commands = latest?.commands?.[channel];
+      }
+      output.textContent = (channel === 'sms' ? 'Text · ' : 'Email · ') + text;
+      quickReplies(byId('suggestions'), channel, commands);
+      output.focus();
+    } catch (err) {
+      if (panel.isConnected === false) return;
+      if (channels?.simulated) output.textContent = err.message;
+      else announce(err.message, true);
+    } finally {
+      if (panel.isConnected !== false) picker.disabled = byId('command').disabled = false;
+      working = false;
+    }
+  }
+
+  if (sandbox) {
+    const picker = byId('reply-channel');
+    picker.onchange = () => clearReply(true);
+    byId('reply').addEventListener('submit', event => {
+      event.preventDefault();
+      return reply(picker.value, byId('command').value);
+    });
+    byId('start').onclick = () => reply(picker.value, 'START');
+    byId('stop').onclick = () => reply(picker.value, 'STOP');
+    byId('check').onclick = () => reply(picker.value, 'STATUS');
   }
 
   function formatDay(iso) {
@@ -199,6 +309,7 @@
   }
 
   function choices(input, group, all, filter) {
+    if (typeof group !== 'string') return false;
     const allowed = group.split(',').map(x => x.trim());
     const options = JSON.parse(all).filter(v => v !== 'Any' && (allowed.includes('Any') || allowed.includes(v)));
     const preference = document.querySelector(filter)?.value;
@@ -237,8 +348,8 @@
     const price = Number(card.price);
     const range = windowFor(card);
     const hasHall = choices(fields.hall, card.halls, form.dataset.halls, '#market-hall');
-    const hasPayment = sandbox || !price || choices(fields.payment, card.payment, form.dataset.methods, '#market-payment');
-    if (!range || !hasHall || !hasPayment || !card.price.trim() || !Number.isFinite(price) || price < 0) {
+    const hasPayment = !price || choices(fields.payment, card.payment, form.dataset.methods, '#market-payment');
+    if (!range || !hasHall || !hasPayment || !card.price?.trim() || !Number.isFinite(price) || price < 0) {
       announce('This listing is no longer available. Reload the page for current listings.', true);
       showPanel();
       return;
@@ -254,30 +365,76 @@
     fields.time.min = range.min;
     fields.time.max = range.max;
     fields.time.value = range.time;
-    fields.payment.disabled = sandbox || price === 0;
+    fields.payment.disabled = price === 0;
     document.querySelector('#mu-pay').hidden = fields.payment.disabled;
-    const propose = document.querySelector('#mu-propose');
     const terms = document.querySelector('#mu-terms');
-    propose.textContent = 'Propose meetup';
-    if (sandbox && price) {
-      const buyer = selected.listing_type === 'seller';
-      const amount = money.format(price);
-      if (buyer) {
-        selected.authorize_cents = Math.round(price * 100);
-        propose.textContent = 'Propose & authorize ' + amount;
-      }
-      terms.textContent = 'Test money only. Never send real money. ' +
-        (buyer ? 'If accepted, this holds ' + amount + ' in your test wallet.'
-          : 'If accepted, this holds ' + amount + ' in the buyer’s test wallet.') +
-        ' Both students must check in and confirm entry to release it. A dispute freezes the hold.';
-    } else {
-      terms.textContent = price
-        ? 'Meet at the entrance. Never pay in advance. Both students must check in before sharing emails. Swipe Market cannot verify payment or entry.'
-        : 'This swipe is free. Don’t send money. You’ll share university emails when the meetup is accepted.';
-    }
+    terms.textContent = (price
+      ? 'Meet at the entrance and check in together. Never pay in advance. Swipe Market cannot verify payment or entry.'
+      : 'This swipe is free. Don’t send money.') +
+      (sandbox ? ' You can choose whether to share contact details after acceptance.'
+        : price ? ' Both students must check in before sharing emails.'
+        : ' You’ll share university emails when the meetup is accepted.');
     error.textContent = '';
     dialog.showModal();
   };
+
+  function contactOptions(info, m) {
+    const sharing = m.sharing;
+    if (!sharing || typeof sharing.phone !== 'boolean' || typeof sharing.email !== 'boolean' ||
+        typeof sharing.phone_available !== 'boolean') return;
+    const card = node('div', '', 'mu-contact');
+    const buttons = node('div', '', 'mu-actions');
+    const disclosure = [sharing.email && 'email', sharing.phone && 'phone'].filter(Boolean).join(' and ');
+    card.append(node('strong', disclosure ? 'Sharing your ' + disclosure : 'Contact sharing is off'));
+    if (validEmail(m.contact_email) || validPhone(m.contact_phone)) {
+      card.append(node('p', 'Your match shared these details for this meetup.'));
+      for (const type of ['email', 'phone']) {
+        const address = m['contact_' + type];
+        if (!(type === 'email' ? validEmail(address) : validPhone(address))) continue;
+        const clickable = channels?.simulated === false;
+        const link = node(clickable ? 'a' : 'span', address);
+        if (clickable) link.href = type === 'email' ? emailLink(address) : 'sms:' + address;
+        card.append(link);
+      }
+    }
+    card.append(node('p', 'Share only with this match. Stopping updates doesn’t stop sharing.'));
+    function control(label, run) {
+      const button = node('button', label);
+      button.type = 'button';
+      button.onclick = () => !working && button.isConnected !== false && run(button);
+      buttons.append(button);
+      return button;
+    }
+    function setSharing(email, phone) {
+      const payload = {email, phone};
+      if (Number.isInteger(sharing.revision)) payload.revision = sharing.revision;
+      return save('/' + m.id + '/share', payload);
+    }
+    function confirm(trigger, type) {
+      const original = [...buttons.children];
+      const email = sharing.email || type === 'email';
+      const phone = sharing.phone || type === 'phone';
+      const details = [
+        email && (channels?.offline ? 'sample email' : 'university email'),
+        phone && (channels?.simulated ? 'sample phone number' : 'verified phone number')
+      ].filter(Boolean).join(' and ');
+      function restore() {
+        buttons.onkeydown = null;
+        buttons.replaceChildren(...original);
+        trigger.focus();
+      }
+      buttons.replaceChildren(node('p', 'Share your ' + details + ' with this match? They may save it. You can stop future sharing, but can’t take back copies.'));
+      const back = control('Go back', restore);
+      control('Confirm sharing', () => setSharing(email, phone));
+      buttons.onkeydown = event => { if (event.key === 'Escape') restore(); };
+      back.focus();
+    }
+    if (!sharing.email) control('Share email', trigger => confirm(trigger, 'email'));
+    if (!sharing.phone && sharing.phone_available) control('Share phone', trigger => confirm(trigger, 'phone'));
+    if (disclosure) control('Stop sharing', () => setSharing(false, false));
+    card.append(buttons);
+    info.append(card);
+  }
 
   function meetupRow(m) {
     const row = node('li', '');
@@ -290,71 +447,46 @@
         if (key === 'complete' || key === 'report' || (key === 'cancel' && m.status === 'accepted')) {
           return askInRow(actions, b, m, key, buyer);
         }
-        const consent = key === 'accept' && testPaid && buyer ? {authorize_cents: Math.round(m.price * 100)} : {};
-        return save('/' + m.id + '/' + key, consent);
+        return save('/' + m.id + '/' + key, {});
       };
       actions.append(b);
     };
     const buyer = m.is_owner === (m.listing_type === 'buyer');
-    const testPaid = sandbox && m.price > 0;
-    const hold = testPaid && m.hold;
-    const summary = !m.price ? 'Free' : money.format(m.price) +
-      (testPaid ? ' · Test money only' : ' · ' + m.payment + ' in person');
+    const summary = !m.price ? 'Free' : money.format(m.price) + ' · ' + m.payment + ' in person';
     const bothHere = m.arrived && m.other_arrived;
     const labels = {
       pending: m.is_owner ? 'New request' : 'Waiting for a reply',
       accepted: m.completed ? 'Waiting for the other student' : m.other_completed ? 'Your confirmation needed' : 'Confirmed',
       completed: 'Completed', declined: 'Declined', canceled: 'Canceled', expired: 'Expired'
     };
-    const resolved = hold && ['released', 'refunded'].includes(hold.state);
-    const frozen = hold?.state === 'disputed';
-    const title = resolved && hold.reason === 'review' ? 'Review complete'
-      : frozen ? 'In dispute' : m.flagged ? 'Exchange paused' : labels[m.status];
-    info.append(node('strong', title + ' · ' + m.hall + ' entrance'));
+    const title = m.flagged ? 'Exchange paused' : labels[m.status];
+    info.append(node('strong', title + ' · ' + m.hall + ' entrance' + (sandbox ? ' · #' + m.id : '')));
     info.append(node('p', formatDay(m.date) + ' at ' + clock(m.time) + ' ET'));
     info.append(node('p', (buyer ? 'Get swiped in' : 'Swipe them in') + ' · ' + summary));
-    if (hold) info.append(holdSummary(hold, buyer));
-    if (testPaid && (!hold || hold.amount_cents !== Math.round(m.price * 100))) {
-      info.append(node('p', 'Test hold unavailable. Refresh before continuing.', 'mu-error'));
-      row.append(info);
-      return row;
-    }
-    if (resolved) {
-      row.append(info);
-      return row;
-    }
-    if (m.status === 'pending') {
+    if (m.status === 'pending' && !m.flagged && !m.report_only) {
       if (m.is_owner) {
-        info.append(node('p', testPaid
-          ? 'Accepting holds ' + money.format(m.price) + ' in ' + (buyer ? 'your' : 'the buyer’s') +
-            ' test wallet until both students confirm entry. A dispute freezes the hold. Never send real money.'
-          : m.price
+        info.append(node('p', m.price
           ? 'Accepting reserves the swipe. Meet in person and check in together. Never pay in advance.'
+          : sandbox ? 'Accepting reserves this free swipe. Contact sharing is optional.'
           : 'Accepting reserves this free swipe and shares both university email addresses.'));
-        action('accept', testPaid && buyer ? 'Accept & hold ' + money.format(m.price) : 'Accept', true);
+        action('accept', 'Accept', true);
         action('pass', 'Pass');
       } else {
         action('cancel', 'Withdraw');
       }
     }
-    if (frozen) {
-      if (m.my_issue) info.append(node('p', 'Your report was saved. Your reason stays private.'));
-    } else if (m.flagged) {
+    if (m.flagged) {
       info.append(node('p', m.my_issue ? 'Your report was saved. This swipe cannot be completed or relisted.'
         : 'An issue was flagged. Don’t send money or use a swipe.'));
     } else if (m.report_only) {
       info.append(node('p', 'Only reporting is available for this meetup.'));
     } else if (m.status === 'accepted') {
-      if (!testPaid && m.contact_email && (!m.price || bothHere)) {
+      if (!sandbox && m.contact_email && (!m.price || bothHere)) {
         const contact = node('a', m.contact_email);
         contact.href = 'mailto:' + encodeURIComponent(m.contact_email).replace('%40', '@');
         info.append(contact);
       }
-      if (testPaid) {
-        info.append(node('p', !bothHere
-          ? 'Check in together. Without both check-ins by 30 minutes past the meetup, the buyer gets a test refund unless there’s a dispute.'
-          : 'Confirm only after entry. Both confirmations release the test funds. If either is missing 30 minutes past the meetup, the funds freeze for review.'));
-      } else if (m.price) {
+      if (m.price) {
         info.append(node('p', !bothHere
           ? 'Meet at the entrance before paying or swiping. Check in when you see each other. Never pay in advance.'
           : buyer ? 'Exchange payment and entry together at the door. Confirm only if you got in and paid.'
@@ -373,6 +505,7 @@
         } else action('complete', 'Mark complete', m.arrived);
       } else info.append(node('p', 'Check-in opens 15 minutes before the meetup and closes 30 minutes after.'));
       if (!m.price || (!m.arrived && !m.other_arrived)) action('cancel', 'Cancel meetup');
+      if (sandbox) contactOptions(info, m);
     }
     if (m.can_report) action('report', 'Report a problem');
     row.append(info, actions);
@@ -389,17 +522,10 @@
       announce('A confirmed meetup was canceled.');
       offerReload();
     }
-    if (sandbox) {
-      const unsettled = new Set(current.filter(m => ['held', 'disputed'].includes(m.hold?.state)).map(m => m.id));
-      if (meetups.some(m => unsettled.has(m.id) && ['released', 'refunded'].includes(m.hold?.state))) {
-        history.open = true;
-      }
-    }
     current = meetups;
     const open = [], past = [];
     for (const m of meetups) {
-      const show = m.hold?.state === 'disputed' ||
-        (['pending', 'accepted'].includes(m.status) && !['released', 'refunded'].includes(m.hold?.state));
+      const show = ['pending', 'accepted'].includes(m.status);
       (show ? open : past).push(m);
     }
     active.replaceChildren(...open.map(meetupRow));
@@ -427,6 +553,7 @@
         signal: controller.signal, cache: 'no-store',
         ...(payload && {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(payload)})
       });
+      if (panel.isConnected === false || controller.signal.aborted) throw new Error('This view is no longer active.');
       if (response.redirected || response.status === 401) {
         renderPreview({});
         render([]);
@@ -448,16 +575,19 @@
   }
 
   async function refresh(manual = false, preserveNotice = false) {
-    if (working || reading || document.hidden || dialog.open) return;
-    if (!manual && active.contains(document.activeElement)) return;
+    if (working || reading || document.hidden || dialog.open || panel.isConnected === false) return;
     const controller = new AbortController();
     reading = controller;
     try {
       const data = await api('', null, controller);
-      if (controller !== reading || dialog.open || (!manual && active.contains(document.activeElement))) return;
+      if (controller !== reading || dialog.open || panel.isConnected === false) return;
+      const previousChannels = channels;
       renderPreview(data);
       const changed = JSON.stringify(data.meetups) !== JSON.stringify(current);
-      if (manual || changed || status.classList.contains('mu-error')) {
+      // Revoke visible contact details even while someone is using another
+      // action. Preserve in-progress prompts when the server state is unchanged.
+      if (changed || previousChannels !== channels) clearReply(true);
+      if (manual || changed || previousChannels !== channels || status.classList.contains('mu-error')) {
         if (!preserveNotice) announce('');
         render(data.meetups);
       }
@@ -476,7 +606,6 @@
     const complete = action === 'complete';
     const report = action === 'report';
     const prompt = !m.price ? 'Did the swipe take place?'
-      : sandbox ? (buyer ? 'Did you get in?' : 'Did you swipe them in?')
       : buyer ? 'Did you get in and pay ' + money.format(m.price) + '?'
       : 'Did you swipe them in and receive ' + money.format(m.price) + '?';
     const question = node('strong', report ? 'What happened?' : complete ? prompt : 'Cancel for both students?');
@@ -491,15 +620,13 @@
       reason.append(new Option('Choose a reason', ''));
       if (m.can_report_no_show) reason.append(new Option('They didn’t show up', 'no_show'));
       if (buyer) {
-        reason.append(new Option(sandbox ? 'I didn’t get in' : 'I paid but didn’t get in', 'no_swipe'));
+        reason.append(new Option('I paid but didn’t get in', 'no_swipe'));
         reason.append(new Option('They requested advance payment', 'advance_payment'));
-      } else reason.append(new Option(sandbox ? 'I swiped them in but they didn’t confirm' : 'I swiped them in but wasn’t paid', 'no_payment'));
+      } else reason.append(new Option('I swiped them in but wasn’t paid', 'no_payment'));
       reason.append(new Option('We couldn’t finish the exchange', 'no_exchange'));
       yes.disabled = true;
       reason.onchange = () => { yes.disabled = !reason.value; };
-      choices.push(reason, node('p', sandbox
-        ? 'This freezes the test funds for review. Your reason stays private from the other student.'
-        : 'This stops the exchange and records the issue. No money will move. Your reason stays private from the other student.'));
+      choices.push(reason, node('p', 'This pauses the exchange and records the issue. Your reason stays private. Swipe Market can’t reverse a payment.'));
     }
     function restore() {
       actions.onkeydown = null;
@@ -522,6 +649,7 @@
   async function save(path, payload) {
     if (working) return;
     working = true;
+    clearReply(true);
     // A pre-mutation response must never overwrite a newer accepted/canceled meetup.
     reading?.abort();
     reading = null;
@@ -531,7 +659,8 @@
     try {
       const {meetup, notification_sent} = await api(path, payload, new AbortController());
       if (dialog.open) dialog.close();
-      announce(meetup.my_issue ? 'Report saved. This exchange is paused.'
+      announce(path.endsWith('/share') ? (payload.email || payload.phone ? 'Contact sharing updated for this meetup.' : 'Contact sharing stopped for this meetup.')
+        : meetup.my_issue ? 'Report saved. This exchange is paused.'
         : meetup.status === 'accepted' && meetup.completed ? 'Your confirmation was saved.'
         : path ? 'Meetup updated.' : 'Proposal sent. You’ll see the reply here.');
       render([meetup, ...current.filter(m => m.id !== meetup.id)]);
@@ -551,7 +680,7 @@
   form.addEventListener('submit', event => {
     event.preventDefault();
     save('', {...selected, time: fields.time.value, hall: fields.hall.value,
-      payment: !selected.price ? 'None' : sandbox ? 'Test hold' : fields.payment.value});
+      payment: selected.price ? fields.payment.value : 'None'});
   });
   dialog.addEventListener('cancel', event => { if (working) event.preventDefault(); });
   document.querySelector('#mu-close').onclick = () => dialog.close();

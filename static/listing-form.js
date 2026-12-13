@@ -39,8 +39,7 @@
       payments.hidden = isFree;
     }
     document.getElementById('price-label').textContent =
-      form.dataset.testHolds === '1' ? 'Test credit per swipe ($)'
-        : buying ? 'I’ll pay ($)' : offering ? 'I’ll charge ($)' : 'Price per swipe ($)';
+      buying ? 'I’ll pay ($)' : offering ? 'I’ll charge ($)' : 'Price per swipe ($)';
     document.getElementById('free-label').textContent =
       buying ? 'Request free' : offering ? 'Donate' : 'Free swipe';
     document.getElementById('price-help').textContent =
