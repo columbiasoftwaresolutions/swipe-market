@@ -20,6 +20,7 @@
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Poppins:ital,wght@0,100;0,200;0,300;0,400;0,500;0,600;0,700;0,800;0,900;1,100;1,200;1,300;1,400;1,500;1,600;1,700;1,800;1,900&display=swap" rel="stylesheet">
     <!-- Google tag (gtag.js) -->
+    {% if not config.STAGING %}
     <script async src="https://www.googletagmanager.com/gtag/js?id=G-D26R1LF247"></script>
 
     <script>
@@ -28,6 +29,7 @@
       gtag('js', new Date());
       gtag('config', 'G-D26R1LF247');
     </script>
+    {% endif %}
     <style>
       #g_id_signin { display: block; }
       #profile-icon { border: none; color: #235ec9; background: #eef4ff; border-radius: 50%;
@@ -99,6 +101,7 @@
     </style>
   </head>
   <!-- Google tag (gtag.js) -->
+  {% if not config.STAGING %}
   <script async src="https://www.googletagmanager.com/gtag/js?id=G-V549ZYC27J"></script>
   <script>
     window.dataLayer = window.dataLayer || [];
@@ -107,8 +110,9 @@
 
     gtag('config', 'G-V549ZYC27J');
   </script>
+  {% endif %}
   <body>
-    <div id="g_id_onload" data-client_id="362313378422-s5g6ki5lkph6vaeoad93lfirrtugvnfl.apps.googleusercontent.com" data-callback="handleCredentialResponse" data-auto_prompt="false">
+    <div id="g_id_onload" data-client_id="{{ config.GOOGLE_CLIENT_ID }}" data-callback="handleCredentialResponse" data-auto_prompt="false">
     </div>
     <main>
       {% include 'account.html' %}

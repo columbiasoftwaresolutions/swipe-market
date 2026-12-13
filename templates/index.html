@@ -8,6 +8,7 @@
     <link rel="preconnect" href="https://fonts.googleapis.com">
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Poppins:wght@600;700&display=swap" rel="stylesheet">
+    {% if not config.STAGING %}
     <script async src="https://www.googletagmanager.com/gtag/js?id=G-D26R1LF247"></script>
     <script>
       window.dataLayer = window.dataLayer || [];
@@ -17,9 +18,10 @@
       gtag('config', 'G-KYKNSBQPLJ');
       gtag('config', 'G-V549ZYC27J');
     </script>
+    {% endif %}
   </head>
   <body>
-    <div id="g_id_onload" data-client_id="362313378422-s5g6ki5lkph6vaeoad93lfirrtugvnfl.apps.googleusercontent.com"
+    <div id="g_id_onload" data-client_id="{{ config.GOOGLE_CLIENT_ID }}"
          data-callback="handleCredentialResponse" data-auto_prompt="false"></div>
     <header class="market-header">
       <div class="market-nav">

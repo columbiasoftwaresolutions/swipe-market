@@ -1,3 +1,6 @@
+{% if config.STAGING %}
+  <p role="status"><strong>Private test site</strong> · Test listings reset on restart. No email is sent.</p>
+{% endif %}
 <link rel="stylesheet" href="/static/account.css">
 <p hidden id="account-notice" role="status"></p>
 <dialog id="welcome" aria-labelledby="welcome-heading">

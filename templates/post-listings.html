@@ -33,6 +33,7 @@
   <link rel="stylesheet" href="/static/header.css">
   <link rel="stylesheet" href="/static/listing-form.css">
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Poppins:wght@600;700&display=swap">
+  {% if not config.STAGING %}
   <script async src="https://www.googletagmanager.com/gtag/js?id=G-D26R1LF247"></script>
   <script>
     window.dataLayer = window.dataLayer || [];
@@ -41,9 +42,10 @@
     gtag('config', 'G-D26R1LF247');
     gtag('config', 'G-V549ZYC27J');
   </script>
+  {% endif %}
 </head>
 <body>
-  <div id="g_id_onload" data-client_id="362313378422-s5g6ki5lkph6vaeoad93lfirrtugvnfl.apps.googleusercontent.com"
+  <div id="g_id_onload" data-client_id="{{ config.GOOGLE_CLIENT_ID }}"
        data-callback="handleCredentialResponse" data-auto_prompt="false"></div>
   <header class="top">
     <div class="top-left">
