@@ -1,0 +1,143 @@
+:root {
+  --brand: #235ec9;
+  --ink: #14243f;
+  --muted: #50617b;
+  --line: #dbe3ef;
+  --tint: #eef4ff;
+}
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body {
+  background: #f7f9fc;
+  color: var(--ink);
+  font: 16px/1.45 system-ui, sans-serif;
+}
+a { color: var(--brand); text-decoration: none; }
+a:hover { text-decoration: underline; }
+:focus-visible { outline: 3px solid var(--brand); outline-offset: 3px; }
+.top {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  max-width: 1100px;
+  margin: auto;
+  padding: 18px clamp(14px, 4vw, 40px);
+}
+.lf-logo { font: 700 21px Poppins, system-ui, sans-serif; letter-spacing: -.75px; }
+#current-time, small, p, footer { color: var(--muted); }
+#current-time { font-size: 12px; }
+.g_id_signin { display: block; }
+#account-notice:not([hidden]) ~ .lf-signin { display: none; }
+.profile-menu { display: none; cursor: pointer; }
+#profile-icon {
+  width: 44px;
+  height: 44px;
+  background: var(--tint);
+  color: var(--brand);
+  border: 1px solid var(--line);
+  border-radius: 50%;
+  font: 650 16px system-ui, sans-serif;
+  cursor: pointer;
+}
+.profile-menu.active .profile-dropdown { display: block; }
+.profile-dropdown button, .profile-dropdown a {
+  display: block;
+  text-align: left;
+  padding: 12px;
+  font: inherit;
+  width: 100%;
+  border: none;
+  background: white;
+  cursor: pointer;
+  color: var(--ink);
+}
+.profile-dropdown button:hover, .profile-dropdown a:hover { background: var(--tint); }
+main { width: min(680px, 100%); padding: 6px 12px 24px; margin: auto; }
+h1 { margin: 0; font: 600 clamp(26px, 4vw, 32px) Poppins, system-ui, sans-serif; letter-spacing: -1px; }
+p { margin: 3px 0 20px; font-size: 15px; }
+.lf-error { background: #fff2ef; color: #942617; padding: 12px; border-radius: 10px; }
+#listingForm {
+  margin-top: 18px;
+  padding: clamp(14px, 4vw, 26px);
+  border-radius: 16px;
+  border: 1px solid var(--line);
+  background: white;
+  box-shadow: 0 4px 18px #14243f06;
+}
+#listingForm fieldset { min-width: 0; border: 0; padding: 0; margin: 0 0 23px; }
+#listingForm legend, #price-label { font-size: 16px; font-weight: 650; padding: 0; margin-bottom: 9px; }
+.lf-options, .lf-pair, .lf-dates, .lf-price { display: grid; gap: 8px; }
+.lf-options { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.lf-pair, .lf-price { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.lf-dates { grid-template-columns: 1.3fr 1fr 1fr; }
+#listingForm label { min-width: 0; font-size: 15px; font-weight: 500; }
+#listingForm .lf-choice {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  border-radius: 10px;
+  border: 1px solid var(--line);
+  min-height: 44px;
+  padding: 8px 11px;
+  cursor: pointer;
+}
+.lf-pair .lf-choice { padding: 13px; }
+#listingForm .lf-choice:hover { border-color: var(--brand); }
+#listingForm .lf-choice:has(:checked) {
+  color: var(--brand);
+  background: var(--tint);
+  border-color: var(--brand);
+}
+.lf-choice input { flex-shrink: 0; height: 17px; width: 17px; accent-color: var(--brand); margin: 0; }
+#listingForm strong { font-size: 16px; }
+small { display: block; margin-top: 6px; font-size: 13px; font-weight: 400; }
+.lf-choice small { margin-top: 2px; }
+.lf-dates input, #price, #weeks {
+  width: 100%;
+  min-width: 0;
+  display: block;
+  border: 1px solid #aab9d0;
+  border-radius: 10px;
+  padding: 8px 10px;
+  height: 46px;
+  background: white;
+  color: var(--ink);
+  font: 400 16px system-ui, sans-serif;
+  margin-top: 6px;
+}
+.lf-repeat { display: flex; gap: 12px; align-items: center; margin-top: 12px; }
+#weeks { margin: 0; width: auto; flex: 1; }
+.lf-price { align-items: end; }
+#listingForm #free-option { min-height: 46px; }
+#price-help { margin-bottom: 22px; }
+.lf-notice { font-size: 14px; }
+.lf-actions { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.lf-actions a, .lf-actions button { min-height: 46px; padding: 12px 16px; font-size: 16px; font-weight: 600; }
+.lf-actions button {
+  border: 0;
+  border-radius: 10px;
+  cursor: pointer;
+  color: white;
+  background: var(--brand);
+}
+.lf-actions button:hover { background: #164da9; }
+.lf-actions button:disabled { background: var(--muted); cursor: wait; }
+footer { text-align: center; font-size: 14px; margin-top: 20px; }
+@media (max-width: 540px) {
+  .lf-options { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .lf-dates { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .lf-dates label:first-child { grid-column: 1 / -1; }
+  #current-time { display: none; }
+  #listingForm .lf-choice { font-size: 14px; gap: 6px; padding: 8px; }
+  .lf-pair strong { display: block; }
+  .lf-pair .lf-choice { align-items: start; }
+  .lf-pair input { margin-top: 3px; }
+  .lf-actions a, .lf-actions button { padding: 12px 8px; }
+  .lf-actions button { flex: 1; }
+}
+@media (max-width: 390px) {
+  .lf-pair { grid-template-columns: 1fr; }
+  .lf-dates input { padding: 6px 4px; }
+  .lf-logo { font-size: 18px; }
+}

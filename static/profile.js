@@ -1,59 +1,34 @@
-// Grab the CSRF token from the <meta> tag:
-/*
-function postJSON(url, data) {
-  return fetch(url, {
-    method: 'POST',
-    credentials: 'same-origin', 
-    headers: {
-      'Content-Type': 'application/json',
-      'X-CSRFToken': csrfToken
-    },
-    body: JSON.stringify(data)
-  });
-}*/
-
 document.addEventListener('DOMContentLoaded', function() {
-    //const csrfToken = document.querySelector('meta[name="csrf-token"]').getAttribute('content');
     // Load existing profile data
     loadProfileData();
-    
+
     // Set up event listeners
     document.getElementById('save-profile').addEventListener('click', saveProfileChanges);
     document.getElementById('block-button').addEventListener('click', blockUser);
-    
+
     // Load blocked users list
     loadBlockedUsers();
 });
 
 function loadProfileData() {
-    const userEmail = localStorage.getItem('userEmail');
-    const userName = localStorage.getItem('userName');
-    
-    if (userEmail) {
-        document.getElementById('email').value = userEmail;
-    }
-    
-    if (userName) {
-        document.getElementById('name').value = userName;
-    }
-    
-    // Fetch phone number from server
+    document.getElementById('save-profile').disabled = true;
     fetch('/api/get_profile', {
         method: 'GET',
         credentials: 'same-origin',
         headers: {
             'Content-Type': 'application/json',
-            //'X-CSRFToken': csrfToken
         }
     })
     .then(response => response.json())
     .then(data => {
-        if (data.phone) {
-            document.getElementById('phone').value = data.phone;
-        }
+        if (!data.success) throw new Error('Profile unavailable');
+        document.getElementById('email').value = data.email;
+        document.getElementById('name').value = data.name;
+        document.getElementById('phone').value = data.phone || '';
+        document.getElementById('save-profile').disabled = false;
     })
     .catch(error => {
-        console.error('Error loading profile:', error);
+        showMessage('error-message', 'Could not load your profile. Refresh to try again.');
     });
 }
 
@@ -67,23 +42,21 @@ function isValidPhoneNumber(phone) {
 function saveProfileChanges() {
     const name = document.getElementById('name').value;
     const phone = document.getElementById('phone').value;
-    
+
     // Validate phone number format
     if (phone && !isValidPhoneNumber(phone)) {
         alert('Phone number can only contain digits 0-9 and the characters +, -, (, and )');
-        // Reset phone field to original value
-        document.getElementById('phone').value = localStorage.getItem('userPhone') || '';
         return;
     }
-    
+
     fetch('/api/update_profile', {
         method: 'POST',
         credentials: 'same-origin',
         headers: {
             'Content-Type': 'application/json',
-            //'X-CSRFTOKEN': csrfToken,
         },
         body: JSON.stringify({
+            email: document.getElementById('email').value,
             name: name,
             phone: phone
         })
@@ -91,8 +64,7 @@ function saveProfileChanges() {
     .then(response => response.json())
     .then(data => {
         if (data.success) {
-            localStorage.setItem('userName', name);
-            localStorage.setItem('userPhone', phone);
+            document.getElementById('profile-icon').textContent = data.name.slice(0, 1).toUpperCase();
             showMessage('success-message', 'Profile updated successfully!');
         } else {
             showMessage('error-message', 'Error updating profile: ' + data.error);
@@ -110,13 +82,12 @@ function blockUser() {
         showMessage('error-message', 'Please enter a UNI to block');
         return;
     }
-    
+
     fetch('/api/block_user', {
         method: 'POST',
         credentials: 'same-origin',
         headers: {
             'Content-Type': 'application/json',
-            //'X-CSRFTOKEN': csrfToken,
         },
         body: JSON.stringify({
             blocked_uni: uniToBlock
@@ -144,16 +115,15 @@ function loadBlockedUsers() {
         credentials: 'same-origin',
         headers: {
             'Content-Type': 'application/json',
-            //'X-CSRFToken': csrfToken
         }
     })
     .then(response => response.json())
     .then(data => {
         const blockedList = document.getElementById('blocked-unis-list');
         const noBlocksMessage = document.getElementById('no-blocks-message');
-        
+
         blockedList.innerHTML = '';
-        
+
         if (data.blocked_users && data.blocked_users.length > 0) {
             noBlocksMessage.style.display = 'none';
             data.blocked_users.forEach(uni => {
@@ -165,10 +135,10 @@ function loadBlockedUsers() {
                 li.style.display = 'flex';
                 li.style.justifyContent = 'space-between';
                 li.style.alignItems = 'center';
-                
+
                 const uniSpan = document.createElement('span');
                 uniSpan.textContent = uni;
-                
+
                 const unblockButton = document.createElement('button');
                 unblockButton.textContent = 'Unblock';
                 unblockButton.style.backgroundColor = '#4CAF50';
@@ -197,7 +167,6 @@ function unblockUser(uni) {
         credentials: 'same-origin',
         headers: {
             'Content-Type': 'application/json',
-            //'X-CSRFTOKEN': csrfToken,
         },
         body: JSON.stringify({
             blocked_uni: uni
@@ -222,13 +191,13 @@ function showMessage(elementId, message) {
     const element = document.getElementById(elementId);
     element.textContent = message;
     element.style.display = 'block';
-    
+
     // Hide other message
     const otherElementId = elementId === 'success-message' ? 'error-message' : 'success-message';
     document.getElementById(otherElementId).style.display = 'none';
-    
+
     // Hide message after 3 seconds
     setTimeout(() => {
         element.style.display = 'none';
     }, 3000);
-} 
+}

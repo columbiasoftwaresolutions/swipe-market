@@ -1,0 +1,17 @@
+#account-notice:not([hidden]) {
+  margin: 8px auto 14px; padding: 12px 16px; max-width: 660px;
+  background: #eef4ff; color: #183977; border-radius: 10px; font-size: 15px;
+}
+#welcome {
+  color: #132440; background: #fff; border: none; border-radius: 18px;
+  width: min(400px, 91vw); padding: 22px; box-sizing: border-box; margin: auto;
+}
+#welcome::backdrop { background: rgb(10 25 51 / 40%); }
+#welcome h2 { font-size: 22px; margin: 0 0 12px; }
+#welcome input { display: block; padding: 10px; margin-top: 10px; font-size: 16px;
+  border: 1px solid #8796ad; border-radius: 8px; width: 100%; box-sizing: border-box; }
+#welcome p { font-size: 14px; margin: 12px 0; }
+#welcome-error { color: #952424; }
+#welcome button { background: #eef4ff; color: #183977; border: 0; font-size: 15px;
+  padding: 10px 16px; min-height: 44px; cursor: pointer; border-radius: 9px; }
+#welcome #welcome-save { color: #fff; background: #235ec9; }
