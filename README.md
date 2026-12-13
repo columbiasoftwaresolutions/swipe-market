@@ -16,7 +16,7 @@ The production entry point is `app:app`. Use `/readyz` to check database availab
 
 ## Isolated staging
 
-Create a separate HTTPS service from the reviewed commit. Configure a separate Google client for that origin and supply only `STAGING_GOOGLE_CLIENT_ID` and `STAGING_TESTERS` (comma-separated consenting university accounts). Keep production credentials and shared environment groups off this service. Start it with one synchronous worker.
+For a separate HTTPS service, select `staging.render.yaml` in a new Render Blueprint and verify the reviewed branch and commit. The template defines one free web service with automated deploys off and no database or mail credentials. Do not attach it to the live service. Configure a separate Google client for that origin and supply only `STAGING_GOOGLE_CLIENT_ID` and `STAGING_TESTERS` (comma-separated consenting university accounts). Keep production credentials and shared environment groups off this service. Start it with one synchronous worker.
 
 ```sh
 gunicorn --workers 1 --threads 1 --bind "0.0.0.0:$PORT" staging:app

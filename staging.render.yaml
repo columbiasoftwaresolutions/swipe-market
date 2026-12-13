@@ -1,0 +1,23 @@
+# Select this file explicitly in a NEW staging Blueprint. No production links.
+services:
+  - type: web
+    name: css-swipe-market-rehearsal
+    runtime: python
+    repo: https://github.com/columbiasoftwaresolutions/swipe-market
+    branch: feature/swipe-market-experience
+    autoDeployTrigger: "off"
+    plan: free
+    buildCommand: python -m pip install -r requirements.txt && python -m pip check
+    startCommand: gunicorn --workers 1 --threads 1 --bind "0.0.0.0:$PORT" staging:app
+    healthCheckPath: /readyz
+    envVars:
+      - key: PYTHON_VERSION
+        value: "3.12.16"
+      - key: STAGING_GOOGLE_CLIENT_ID
+        sync: false
+      - key: STAGING_TESTERS
+        sync: false
+      - key: STAGING_MEETUPS
+        value: "0"
+      - key: STAGING_ALERTS
+        value: "0"
