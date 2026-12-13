@@ -83,8 +83,10 @@ class AlertTests(unittest.TestCase):
                         {**FILTERS, "payment": {}}, {**FILTERS, "hall": "Unknown"}]:
             self.assertEqual(self.client.put(URL, base_url=BASE, json=invalid).status_code, 400)
         self.assertEqual(self.client.put(URL, base_url=BASE, data=FILTERS).status_code, 400)
-        self.assertEqual(self.client.delete(URL, base_url=BASE, json={},
-                         headers={"Sec-Fetch-Site": "cross-site"}).status_code, 400)
+        # Cross-site writes are rejected before entering the alert handler.
+        for method in ("PUT", "DELETE"):
+            self.assertEqual(self.client.open(URL, method=method, base_url=BASE, json=FILTERS,
+                             headers={"Sec-Fetch-Site": "cross-site"}).status_code, 403)
         self.assertEqual(self.client.get(URL, base_url=BASE).json["alert"], saved)
 
     def test_cancel_replacement_and_account_isolation(self):

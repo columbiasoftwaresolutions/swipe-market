@@ -50,7 +50,7 @@ class SecurityBoundaryTests(unittest.TestCase):
 
     def sign_in(self, email='alice@columbia.edu'):
         with patch('app.id_token.verify_oauth2_token', return_value={
-            'email': email, 'sub': 'test-google-user-id',
+            'email': email, 'sub': 'test-google-user-id', 'email_verified': True,
         }):
             response = self.request('post', '/api/auth/google', json={'id_token': 'test-token'})
         self.assertEqual(response.status_code, 200)
