@@ -4,6 +4,32 @@
     <h2 id="meetups-title">My meetups</h2>
     <button id="mu-refresh" type="button">Refresh</button>
   </div>
+  {% if config.STAGING %}
+    <div id="mu-sandbox" hidden>
+      <div class="mu-balance">
+        <strong>Test wallet</strong>
+        <div id="mu-wallet" role="status"></div>
+      </div>
+      <fieldset id="mu-delivery" hidden disabled aria-describedby="mu-consent">
+        <legend>Real messages for test meetups</legend>
+        <p id="mu-consent">Choose how Swipe Market may send you actual test meetup updates. Message frequency varies. <span id="mu-text-terms" hidden>Message and data rates may apply. Reply STOP to stop texts. </span>You can opt out here anytime.</p>
+        <label id="mu-sms-choice" hidden><input id="mu-sms" type="checkbox" autocomplete="off" disabled>
+          <span>Text my number ending in <span id="mu-suffix"></span></span>
+        </label>
+        <label id="mu-email-choice" hidden><input id="mu-email" type="checkbox" autocomplete="off" disabled>Email my university address</label>
+        <div class="mu-actions">
+          <button id="mu-save-delivery" type="button" class="mu-primary" disabled>Save choices</button>
+          <button id="mu-stop-delivery" type="button" hidden>Turn off all messages</button>
+        </div>
+        <p id="mu-delivery-status" role="status"></p>
+      </fieldset>
+      <details id="mu-inbox">
+        <summary id="mu-message-count">Text and email previews</summary>
+        <p id="mu-preview-note">Latest text and email for each meetup. Nothing is sent.</p>
+        <ul id="mu-messages" aria-label="Student notification previews"></ul>
+      </details>
+    </div>
+  {% endif %}
   <p id="mu-status" role="status"></p>
   <ul id="mu-active"></ul>
   <details id="mu-history" hidden>
@@ -14,7 +40,8 @@
 
 <dialog class="meetup" id="meetup-dialog" aria-labelledby="mu-title" aria-describedby="mu-summary">
   <form id="mu-form" method="dialog"
-        data-halls='{{ DINING_HALLS|tojson }}' data-methods='{{ PAYMENT_METHODS|tojson }}'>
+        {% if config.STAGING %}data-sandbox="1"{% endif %}
+        data-halls='{{ DINING_HALLS|tojson }}' data-methods='{{ ([] if config.STAGING else PAYMENT_METHODS)|tojson }}'>
     <h2 id="mu-title">Propose a meetup</h2>
     <p id="mu-summary"></p>
     <label>Meet at the entrance to
@@ -24,14 +51,14 @@
       <input type="time" name="time" required aria-describedby="mu-window">
     </label>
     <p id="mu-window"></p>
-    <label id="mu-pay">Payment at the door
-      <select name="payment" required></select>
+    <label id="mu-pay" hidden>{{ 'Test funds' if config.STAGING else 'Payment at the door' }}
+      <select name="payment" disabled required></select>
     </label>
-    <p>You’ll share university email addresses only if the other student accepts. Your phone number stays private.</p>
+    <p id="mu-terms"></p>
     <p id="mu-error" role="alert"></p>
     <div class="mu-actions">
       <button type="button" id="mu-close">Cancel</button>
-      <button type="submit" class="mu-primary">Propose meetup</button>
+      <button id="mu-propose" type="submit" class="mu-primary">Propose meetup</button>
     </div>
   </form>
 </dialog>

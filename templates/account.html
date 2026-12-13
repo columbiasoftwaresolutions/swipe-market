@@ -1,5 +1,5 @@
 {% if config.STAGING %}
-  <p role="status"><strong>Private test site</strong> · Test listings reset on restart. No email is sent.</p>
+  <p role="status"><strong>Private test site</strong> · Test listings reset on restart. {% if config.STAGING_DELIVERY %}Opted-in testers may receive real meetup texts or emails.{% else %}No email or text is sent.{% endif %}</p>
 {% endif %}
 <link rel="stylesheet" href="/static/account.css">
 <p hidden id="account-notice" role="status"></p>
