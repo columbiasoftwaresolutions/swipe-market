@@ -7,6 +7,7 @@ import base64
 import os
 import sys
 from contextlib import contextmanager
+from datetime import datetime
 from email import message_from_bytes
 from email.policy import default
 from pathlib import Path
@@ -106,7 +107,7 @@ def email_flow(browser, base, errors, owner_email, gmail):
 
     # The pending action must reopen for review, never auto-send on login.
     expect(page.locator("#myForm")).to_be_visible()
-    expect(page.locator("#contact-details")).to_contain_text("$8.00")
+    expect(page.locator("#contact-details")).to_contain_text("Free")
     expect(page.locator("#contact-details")).to_contain_text("John Jay")
     expect(page.locator("#my-meetups, #match-alert")).to_have_count(0)
     fits(page)
@@ -148,6 +149,160 @@ def email_flow(browser, base, errors, owner_email, gmail):
     print("Default schema, sign-in, review, cancel, single introduction and reload checks passed.")
 
 
+def paid_completion(buyer, seller, buyer_email, owner_email, mail):
+    """Rebook the canceled listing and confirm in two independent sessions."""
+    def button(page, label):
+        return page.locator("#mu-active").get_by_role("button", name=label, exact=True)
+
+    buyer.locator("#market-hall").select_option(label="Ferris")
+    buyer.locator("#market-payment").select_option(label="Cash")
+    buyer.locator(".contact-button").click()
+    expect(buyer.locator("#mu-summary")).to_contain_text("$8.00")
+    buyer.locator("#mu-form button[type=submit]").click()
+    expect(buyer.locator("#mu-active")).to_contain_text("Waiting for a reply")
+    seller.bring_to_front()
+    seller.reload(wait_until="networkidle")
+    button(seller, "Accept").click()
+    expect(seller.locator("#mu-active")).to_contain_text("Confirmed")
+    expect(seller.locator("#mu-active")).not_to_contain_text(buyer_email)
+    expect(button(seller, "Mark complete")).to_have_count(0)
+    button(seller, "I’m here").click()
+    expect(button(seller, "I’m here")).to_have_count(0)
+    expect(seller.locator("#mu-active")).not_to_contain_text(buyer_email)
+    expect(button(seller, "Mark complete")).to_have_count(0)
+
+    buyer.bring_to_front()
+    buyer.reload(wait_until="networkidle")
+    expect(button(buyer, "I’m here")).to_be_visible()
+    expect(buyer.locator("#mu-active")).not_to_contain_text(owner_email)
+    expect(button(buyer, "Mark complete")).to_have_count(0)
+    button(buyer, "I’m here").click()
+    expect(buyer.locator("#mu-active")).to_contain_text(owner_email)
+    button(buyer, "Mark complete").click()
+    expect(button(buyer, "Confirm swipe")).to_be_visible()
+    fits(buyer)
+    calls = mail.call_count
+    button(buyer, "Go back").click()
+    expect(button(buyer, "Mark complete")).to_be_visible()
+    assert mail.call_count == calls
+    button(buyer, "Mark complete").click()
+    button(buyer, "Confirm swipe").click()
+    expect(buyer.locator("#mu-active")).to_contain_text("Waiting for the other student")
+    expect(button(buyer, "Mark complete")).to_have_count(0)
+
+    seller.bring_to_front()
+    seller.reload(wait_until="networkidle")
+    expect(seller.locator("#mu-active")).to_contain_text(buyer_email)
+    button(seller, "Mark complete").click()
+    button(seller, "Confirm swipe").click()
+    expect(seller.locator("#mu-status")).to_contain_text("Swipe complete. Both students confirmed.")
+    expect(seller.locator("#mu-history ul")).to_be_visible()
+    expect(seller.locator("#mu-history ul")).to_contain_text("Completed")
+    expect(seller.locator("#mu-active li")).to_have_count(0)
+    fits(seller)
+    buyer.bring_to_front()
+    buyer.locator("#mu-refresh").click()
+    expect(buyer.locator("#mu-history ul")).to_be_visible()
+    expect(buyer.locator("#mu-history ul")).to_contain_text("Completed")
+    expect(buyer.locator("#mu-active li")).to_have_count(0)
+    fits(buyer)
+
+
+def wallet_flow():
+    """Run two more isolated sessions, this time with staging-only test credits."""
+    from demo_holds import install
+    from meetups import GRACE
+
+    seller_email, buyer_email = "demo@columbia.edu", "tester@barnard.edu"
+    errors, delivery = [], Mock()
+    app.config.update(STAGING=True, STAGING_TESTERS=frozenset([seller_email, buyer_email]),
+                      STAGING_REVIEWER="", MEETUP_NOTIFY=delivery, ALERT_NOTIFY=delivery)
+    with app.app_context():
+        # The previous server and browser have stopped. Close the in-memory
+        # connection and start with an empty database, without issuing DROP.
+        if not app.testing or str(db.engine.url) != "sqlite:///:memory:":
+            raise RuntimeError("The wallet rehearsal requires in-memory SQLite")
+        db.session.remove()
+        db.engine.dispose()
+        install(app, db, Meetup, GRACE)
+        db.create_all()
+        owner = User(email=seller_email, name="Demo")
+        db.session.add_all([User(email=buyer_email, name="Tester"), SellerListing(
+            user=owner, date="2099-01-01", start_time="12:00", end_time="13:00",
+            price=7, payment_methods="Any", dining_hall="Ferris")])
+        db.session.commit()
+
+    def button(page, label):
+        return page.locator("#mu-active").get_by_role("button", name=label, exact=True)
+
+    with (
+        patch("app.get_gmail_service") as gmail,
+        patch("requests.sessions.Session.request", side_effect=AssertionError("Unexpected HTTP")) as http,
+        patch("meetups.utc_minute", return_value=datetime(2099, 1, 1, 17, 0)),
+        serve() as base,
+        sync_playwright() as playwright,
+    ):
+        browser = playwright.chromium.launch(args=[
+            "--no-proxy-server", "--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1",
+        ])
+        buyer = open_page(browser, base, buyer_email, 390, errors)
+        expect(buyer.locator("#mu-wallet")).to_contain_text("$25.00 available")
+        buyer.locator(".contact-button").click()
+        expect(buyer.locator("#mu-pay")).to_be_hidden()
+        expect(buyer.locator("#mu-propose")).to_contain_text("$7.00")
+        buyer.locator("#mu-propose").click()
+        expect(buyer.locator('.mu-hold[data-state="pending"]')).to_be_visible()
+        seller = open_page(browser, base, seller_email, 1280, errors)
+        seller.locator("#mu-inbox summary").click()
+        messages = seller.locator("#mu-messages")
+        expect(messages.locator("li")).to_have_count(1)
+        expect(messages.locator("p")).to_have_count(2)
+        expect(messages).to_contain_text("SMS")
+        expect(messages).to_contain_text("Email")
+        expect(messages).not_to_contain_text(buyer_email)
+        button(seller, "Accept").click()
+        expect(seller.locator('.mu-hold[data-state="held"]')).to_be_visible()
+        button(seller, "I’m here").click()
+        expect(button(seller, "I’m here")).to_have_count(0)
+        expect(button(seller, "Mark complete")).to_have_count(0)
+
+        buyer.bring_to_front()
+        buyer.reload(wait_until="networkidle")
+        expect(buyer.locator("#mu-wallet")).to_contain_text("$18.00 available")
+        expect(buyer.locator("#mu-wallet")).to_contain_text("$7.00 held")
+        button(buyer, "I’m here").click()
+        button(buyer, "Mark complete").click()
+        expect(buyer.locator("#mu-active")).not_to_contain_text(seller_email)
+        button(buyer, "Confirm swipe").click()
+        expect(button(buyer, "Mark complete")).to_have_count(0)
+        expect(buyer.locator('.mu-hold[data-state="held"]')).to_be_visible()
+        fits(buyer)
+
+        seller.bring_to_front()
+        seller.reload(wait_until="networkidle")
+        expect(seller.locator("#mu-wallet")).to_contain_text("$0.00 earned")
+        button(seller, "Mark complete").click()
+        button(seller, "Confirm swipe").click()
+        expect(seller.locator('#mu-history .mu-hold[data-state="released"]')).to_be_visible()
+        expect(seller.locator("#mu-wallet")).to_contain_text("$7.00 earned")
+        expect(seller.locator("#mu-wallet")).to_contain_text("$32.00 available")
+        buyer.bring_to_front()
+        buyer.reload(wait_until="networkidle")
+        expect(buyer.locator("#mu-wallet")).to_contain_text("$18.00 available")
+        expect(buyer.locator("#mu-wallet")).to_contain_text("$0.00 held")
+        buyer.locator("#mu-inbox summary").click()
+        expect(buyer.locator("#mu-messages li")).to_have_count(1)
+        expect(buyer.locator("#mu-messages")).to_contain_text("released")
+        expect(buyer.locator("#mu-messages")).not_to_contain_text(seller_email)
+        fits(buyer)
+        browser.close()
+        delivery.assert_not_called()
+        gmail.assert_not_called()
+        http.assert_not_called()
+    assert not errors, errors
+    print("Staging test credit hold, dual confirmation, release and private SMS/email previews passed.")
+
+
 def run():
     assert app.config["SQLALCHEMY_DATABASE_URI"] == "sqlite:///:memory:"
     mail = Mock()
@@ -159,7 +314,7 @@ def run():
         owner = User(email=owner_email, name="Owner", phone="555-0000")
         buyer = User(email=buyer_email, name="Buyer")
         db.session.add_all([owner, buyer, SellerListing(user=owner, date="2099-01-01",
-            start_time="12:00", end_time="13:00", price=8, payment_methods="Cash",
+            start_time="12:00", end_time="13:00", price=0, payment_methods="None",
             dining_hall="John Jay, Ferris, JJ's, Chef Mike's, Faculty House")])
         db.session.commit()
     errors = []
@@ -168,6 +323,8 @@ def run():
         patch("app.id_token.verify_oauth2_token", return_value=claims) as verify,
         patch("app.get_gmail_service") as gmail,
         patch("requests.sessions.Session.request", side_effect=AssertionError("Unexpected HTTP")) as http,
+        # January in New York is UTC-5. Both proposals default to 12:00 ET.
+        patch("meetups.utc_minute", return_value=datetime(2099, 1, 1, 17, 0)),
         serve() as base,
         sync_playwright() as playwright,
     ):
@@ -178,6 +335,9 @@ def run():
         mail.assert_not_called()
         with app.app_context():
             db.create_all()
+            listing = SellerListing.query.one()
+            listing.price, listing.payment_methods = 8, "Cash"
+            db.session.commit()
         app.config.update(MEETUPS_ENABLED=True, ALERTS_ENABLED=True)
         guest = open_page(browser, base, None, 320, errors)
         fits(guest)
@@ -196,18 +356,21 @@ def run():
         expect(buyer.locator("#mu-active")).to_contain_text("Waiting for a reply")
         seller = open_page(browser, base, owner_email, 1280, errors)
         seller.get_by_role("button", name="Accept", exact=True).click()
-        expect(seller.locator("#mu-active")).to_contain_text(buyer_email)
+        expect(seller.locator("#mu-active")).to_contain_text("Confirmed")
+        expect(seller.locator("#mu-active")).not_to_contain_text(buyer_email)
         fits(seller)
         buyer.bring_to_front()
         buyer.wait_for_load_state("networkidle")
         buyer.locator("#mu-refresh").click()
-        expect(buyer.locator("#mu-active")).to_contain_text(owner_email)
+        expect(buyer.locator("#mu-active")).to_contain_text("Confirmed")
+        expect(buyer.locator("#mu-active")).not_to_contain_text(owner_email)
         expect(buyer.locator("#market-empty")).to_be_visible()
-        buyer.once("dialog", lambda dialog: dialog.accept())
         buyer.get_by_role("button", name="Cancel meetup", exact=True).click()
+        buyer.get_by_role("button", name="Yes, cancel meetup", exact=True).click()
         expect(buyer.locator("#mu-history")).to_contain_text("Canceled")
-        buyer.reload()
+        buyer.reload(wait_until="networkidle")
         expect(buyer.locator(".contact-button")).to_be_visible()
+        paid_completion(buyer, seller, buyer_email, owner_email, mail)
         buyer.locator("#postListingsButton").click()
         expect(buyer.locator("#profile-icon")).to_be_visible()
         buyer.locator("input[value=seller]").check()
@@ -234,13 +397,15 @@ def run():
         http.assert_not_called()
     assert not errors, errors
     with app.app_context():
-        assert SellerListing.query.filter_by(is_active=True).count() == 3
+        assert SellerListing.query.filter_by(is_active=True).count() == 2
         donations = SellerListing.query.filter_by(price=0).order_by(SellerListing.date).all()
         assert [(d.date, d.payment_methods) for d in donations] == [
             ("2099-02-01", "None"), ("2099-02-08", "None")]
-        assert Meetup.query.one().status == "canceled"
-    assert mail.call_count == 3, mail.call_count
-    print("Chromium mobile, desktop, proposal, acceptance, cancellation and donation checks passed.")
+        assert [m.status for m in Meetup.query.order_by(Meetup.id)] == ["canceled", "completed"]
+        assert not SellerListing.query.filter_by(price=8).one().is_active
+    assert mail.call_count == 9, mail.call_count
+    print("Chromium mobile, desktop, cancellation, paid check-in, dual completion and donation checks passed.")
+    wallet_flow()
 
 
 if __name__ == "__main__":

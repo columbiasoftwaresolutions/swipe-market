@@ -1,0 +1,204 @@
+"""Intercept provider calls. No real credentials, contacts or sends."""
+import base64
+import json
+import os
+import unittest
+from email import message_from_bytes, policy
+from unittest.mock import Mock, patch
+from urllib.parse import parse_qs
+
+import requests
+
+with patch.dict(os.environ, GOOGLE_CLIENT_ID="disabled", GOOGLE_CLIENT_SECRET="disabled",
+                GMAIL_REFRESH_TOKEN="disabled"):
+    from staging_transport import configured_transport
+
+
+STUDENT = "tester@columbia.edu"
+SECOND = "other@barnard.edu"
+TESTERS = {STUDENT, SECOND, "excluded@columbia.edu"}
+NUMBER = "+12025550123"
+SMS = {
+    "STAGING_SMS_FROM": "+12025550125",
+    "STAGING_TWILIO_ACCOUNT_SID": "AC" + "a" * 32,
+    "STAGING_TWILIO_KEY_SID": "SK" + "b" * 32,
+    "STAGING_TWILIO_KEY_SECRET": "x" * 32,
+}
+GMAIL = {
+    "STAGING_GMAIL_CLIENT_ID": "mock-test.apps.googleusercontent.com",
+    "STAGING_GMAIL_CLIENT_SECRET": "fake-secret-value-for-test",
+    "STAGING_GMAIL_REFRESH_TOKEN": "fake-refresh-token-for-test",
+}
+ENV = {
+    "STAGING_DELIVERY": "both",
+    "STAGING_DELIVERY_RECIPIENTS": json.dumps({STUDENT: NUMBER, SECOND: None}),
+    **SMS, **GMAIL,
+}
+MSG = {"subject": "[Test] Meetup accepted", "sms": "[Test] $7.05 test credit held.",
+       "email": "[Test] Meetup accepted. This is a simulation.", "id": "1-meetup-accepted"}
+
+
+class StagingTransportTests(unittest.TestCase):
+    def setUp(self):
+        self.enterContext(patch("socket.socket.connect", side_effect=AssertionError("Network")))
+        self.enterContext(patch("requests.adapters.HTTPAdapter.send", side_effect=AssertionError("Network")))
+        self.send = self.enterContext(patch("requests.Session.send", autospec=True))
+        self.gmail = self.enterContext(patch("staging_transport.get_gmail_service", return_value=Mock()))
+        self.outbox = self.gmail.return_value.users.return_value.messages.return_value.send
+        self.outbox.return_value.execute.return_value = {"id": "fake-id"}
+        self.transport = configured_transport(ENV, TESTERS)
+
+    def test_disabled_unless_explicit_mode(self):
+        self.assertIsNone(configured_transport({}, TESTERS))
+        for flag in (None, True, 1, "1", "true", "email ", "0", "invalid"):
+            self.assertIsNone(configured_transport(dict(ENV, STAGING_DELIVERY=flag), TESTERS))
+        self.send.assert_not_called()
+        self.gmail.assert_not_called()
+
+    def test_invalid_config_fails_closed_and_redacts_errors(self):
+        invalid = {
+            "STAGING_SMS_FROM": [NUMBER, "+0012025550123", "202-555-0123"],
+            "STAGING_TWILIO_ACCOUNT_SID": ["AC../../other"],
+            "STAGING_TWILIO_KEY_SID": ["AC" + "3" * 32],
+            "STAGING_TWILIO_KEY_SECRET": ["wrong\nsecret-value"],
+            "STAGING_GMAIL_CLIENT_ID": ["fake.apps.googleusercontent.com.invalid", "not-an-id"],
+            "STAGING_GMAIL_CLIENT_SECRET": ["short", "fake-secret-value\ninvalid"],
+            "STAGING_GMAIL_REFRESH_TOKEN": ["short", "fake-refresh-token\ninvalid"],
+            "STAGING_DELIVERY_RECIPIENTS": [
+                "invalid JSON", "null", "[]", "{}", json.dumps({STUDENT: NUMBER, SECOND: NUMBER}),
+                json.dumps({STUDENT: NUMBER, "third@columbia.edu": None}),
+                json.dumps({STUDENT: NUMBER, STUDENT.upper(): None}),
+                '{"tester@columbia.edu":"+12025550123","tester@columbia.edu":"+12025550128"}',
+                *(json.dumps({STUDENT: n}) for n in (123, "+12025550123 ", "+1234567890123456",
+                                                     "+١٢٠٢٥٥٥٠١٢٣", "202-555-0123")),
+            ],
+        }
+        for key, options in invalid.items():
+            for value in options + ["", None]:
+                with self.subTest(key=key):
+                    env = dict(ENV)
+                    if value is None:
+                        env.pop(key)
+                    else:
+                        env[key] = value
+                    with self.assertRaises(RuntimeError) as error:
+                        configured_transport(env, TESTERS)
+                    for secret in (STUDENT, NUMBER, "fake-secret", "fake-refresh", SMS["STAGING_TWILIO_KEY_SECRET"]):
+                        self.assertNotIn(secret, str(error.exception))
+        self.send.assert_not_called()
+        self.gmail.assert_not_called()
+
+    def test_email_only_requires_no_sms_secrets_or_number(self):
+        transport = configured_transport(dict(GMAIL, STAGING_DELIVERY="email",
+            STAGING_DELIVERY_RECIPIENTS=json.dumps({STUDENT: None, SECOND: None})), TESTERS)
+        self.assertEqual(transport.available(STUDENT), {"sms_available": False, "email_available": True})
+        self.assertIsNone(transport.phone_suffix(STUDENT))
+        self.assertFalse(transport.send(STUDENT, "sms", dict(MSG, phone=NUMBER)))
+        self.assertTrue(transport.send(STUDENT, "email", MSG))
+        self.outbox.assert_called_once()
+        self.send.assert_not_called()
+
+    def test_sms_only_requires_preconfigured_phone_and_no_gmail(self):
+        for numbers in ({STUDENT: None}, {STUDENT: NUMBER, SECOND: None}):
+            with self.assertRaises(RuntimeError):
+                configured_transport(dict(SMS, STAGING_DELIVERY="sms",
+                    STAGING_DELIVERY_RECIPIENTS=json.dumps(numbers)), TESTERS)
+        transport = configured_transport(dict(SMS, STAGING_DELIVERY="sms",
+            STAGING_DELIVERY_RECIPIENTS=json.dumps({STUDENT: NUMBER})), TESTERS)
+        self.assertEqual(transport.available(STUDENT), {"sms_available": True, "email_available": False})
+        self.assertFalse(transport.send(STUDENT, "email", MSG))
+        self.send.return_value = Mock(status_code=201)
+        self.assertTrue(transport.send(STUDENT, "sms", MSG))
+        self.send.assert_called_once()
+        self.gmail.assert_not_called()
+
+    def test_reject_unknown_recipients_channels_and_unmarked_messages(self):
+        self.assertEqual(self.transport.available(STUDENT.upper()), {"sms_available": True, "email_available": True})
+        self.assertEqual(self.transport.phone_suffix(STUDENT.upper()), "0123")
+        self.assertEqual(self.transport.available(SECOND), {"sms_available": False, "email_available": True})
+        self.assertIsNone(self.transport.phone_suffix(SECOND))
+        self.assertFalse(self.transport.send(SECOND, "sms", dict(MSG, phone=NUMBER)))
+        for address in ("outside@example.org", "excluded@columbia.edu", STUDENT + " ", None, []):
+            self.assertIsNone(self.transport.available(address))
+            self.assertIsNone(self.transport.phone_suffix(address))
+            for channel in ("sms", "email"):
+                self.assertFalse(self.transport.send(address, channel, MSG))
+        for channel in ("push", "EMAIL", [], None):
+            self.assertFalse(self.transport.send(STUDENT, channel, MSG))
+        for channel in ("sms", "email"):
+            for msg in (None, {}, {channel: "unmarked"}, {**MSG, channel: "[Test] x\nnew line"}):
+                self.assertFalse(self.transport.send(STUDENT, channel, msg))
+        self.assertFalse(self.transport.send(STUDENT, "email", dict(MSG, subject="[Test] x\r\nBcc: y")))
+        self.send.assert_not_called()
+        self.gmail.assert_not_called()
+
+    def test_twilio_request(self):
+        self.send.return_value = Mock(status_code=201)
+        self.assertTrue(self.transport.send(STUDENT.upper(), "sms", dict(MSG, to=SECOND, phone="other")))
+        self.send.assert_called_once()
+        self.gmail.assert_not_called()
+        session, request = self.send.call_args.args
+        self.assertFalse(session.trust_env)
+        self.assertEqual(session.get_adapter(request.url).max_retries.total, 0)
+        self.assertFalse(self.send.call_args.kwargs["allow_redirects"])
+        self.assertEqual(self.send.call_args.kwargs["timeout"], (2, 3))
+        self.assertTrue(self.send.call_args.kwargs["verify"])
+        self.assertEqual(request.method, "POST")
+        self.send.return_value.close.assert_called_once()
+        self.assertEqual(request.url, "https://api.twilio.com/2010-04-01/Accounts/"
+                         + ENV["STAGING_TWILIO_ACCOUNT_SID"] + "/Messages.json")
+        key = ENV["STAGING_TWILIO_KEY_SID"] + ":" + ENV["STAGING_TWILIO_KEY_SECRET"]
+        self.assertEqual(request.headers["Authorization"], "Basic " + base64.b64encode(key.encode()).decode())
+        self.assertEqual(parse_qs(request.body), {
+            "To": [NUMBER], "From": [ENV["STAGING_SMS_FROM"]],
+            "Body": ["Swipe Market " + MSG["sms"] + " Reply STOP to unsubscribe."],
+        })
+
+    def test_gmail_uses_staging_credentials_and_private_html(self):
+        msg = dict(MSG, to=STUDENT, phone=NUMBER, email="[Test] <b>Simulation</b> & test credit.")
+        self.assertTrue(self.transport.send(SECOND.upper(), "email", msg))
+        self.gmail.assert_called_once_with(client_id=GMAIL["STAGING_GMAIL_CLIENT_ID"],
+                                           client_secret=GMAIL["STAGING_GMAIL_CLIENT_SECRET"],
+                                           refresh_token=GMAIL["STAGING_GMAIL_REFRESH_TOKEN"])
+        self.send.assert_not_called()
+        self.outbox.assert_called_once()
+        self.outbox.return_value.execute.assert_called_once()
+        self.assertEqual(self.outbox.call_args.kwargs["userId"], "me")
+        raw = self.outbox.call_args.kwargs["body"]["raw"]
+        mail = message_from_bytes(base64.urlsafe_b64decode(raw), policy=policy.default)
+        self.assertEqual(mail["From"], "trades@swipemarketcu.com")
+        self.assertEqual(mail.get_all("To"), [SECOND])
+        self.assertNotIn("Cc", mail)
+        self.assertNotIn("Bcc", mail)
+        self.assertIn(MSG["subject"], mail["Subject"])
+        self.assertEqual(mail.get_content_type(), "text/html")
+        body = mail.get_content()
+        self.assertIn("&lt;b&gt;Simulation&lt;/b&gt; &amp; test credit.", body)
+        self.assertNotIn("<b>Simulation", body)
+        self.assertIn("My meetups", body)
+        self.assertNotIn(NUMBER, body)
+        self.assertNotIn(STUDENT, body)
+
+    def test_gmail_failures_and_missing_message_id_never_retry(self):
+        execute = self.outbox.return_value.execute
+        for result in (None, {}, {"id": ""}, RuntimeError("private API error")):
+            execute.reset_mock()
+            execute.side_effect = [result]
+            with self.assertNoLogs():
+                self.assertIs(self.transport.send(STUDENT, "email", MSG), False)
+            execute.assert_called_once()
+        self.gmail.side_effect = RuntimeError("private credentials error")
+        execute.reset_mock()
+        with self.assertNoLogs():
+            self.assertIs(self.transport.send(STUDENT, "email", MSG), False)
+        execute.assert_not_called()
+        self.send.assert_not_called()
+
+    def test_sms_rejections_redirects_and_timeouts_are_never_retried(self):
+        for result in (202, 301, 401, 429, 503, requests.Timeout("private"), requests.ConnectionError("private")):
+            self.send.reset_mock()
+            self.send.side_effect = [Mock(status_code=result) if isinstance(result, int) else result]
+            with self.assertNoLogs():
+                self.assertFalse(self.transport.send(STUDENT, "sms", MSG))
+            self.send.assert_called_once()
+        self.gmail.assert_not_called()

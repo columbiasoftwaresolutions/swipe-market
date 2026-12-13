@@ -23,7 +23,7 @@ class AlertTests(unittest.TestCase):
                         or app.config.get("ISOLATED_POSTGRES") is True)
         self.mail = Mock()
         config = patch.dict(app.config, TESTING=True, ALERTS_ENABLED=True,
-                            MEETUPS_ENABLED=False, ALERT_NOTIFY=self.mail)
+                            MEETUPS_ENABLED=True, ALERT_NOTIFY=self.mail)
         config.start()
         self.addCleanup(config.stop)
         clock = patch("alerts.utc_now", return_value=NOON)
@@ -128,6 +128,18 @@ class AlertTests(unittest.TestCase):
         self.assertNotIn("ben", text + subject)
         self.assertNotIn("555", text + subject)
         self.assertEqual(ListingAlert.query.count(), 0)
+
+    def test_email_only_mode_skips_paid_matches_and_keeps_watch_for_free(self):
+        app.config["MEETUPS_ENABLED"] = False
+        self.watch()
+        self.add()
+        self.run_worker()
+        self.mail.assert_not_called()
+        self.assertEqual(ListingAlert.query.count(), 1)
+        self.add(price=0, payment_methods="None")
+        self.run_worker()
+        self.mail.assert_called_once()
+        self.assertIn("Free", self.mail.call_args.args[-1])
 
     def test_available_now_window_starts_later(self):
         self.watch()

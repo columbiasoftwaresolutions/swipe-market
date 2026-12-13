@@ -26,7 +26,7 @@ class ListingRoutes(unittest.TestCase):
     def setUp(self):
         self.assertTrue(app.config["SQLALCHEMY_DATABASE_URI"] == "sqlite:///:memory:"
                         or app.config.get("ISOLATED_POSTGRES") is True)
-        settings = patch.dict(app.config, TESTING=True, MEETUPS_ENABLED=False, ALERTS_ENABLED=False)
+        settings = patch.dict(app.config, TESTING=True, MEETUPS_ENABLED=True, ALERTS_ENABLED=False)
         settings.start()
         self.addCleanup(settings.stop)
         mail = patch("app.get_gmail_service", side_effect=AssertionError("Unexpected mail attempt"))
@@ -94,7 +94,18 @@ class ListingRoutes(unittest.TestCase):
                 self.assertEqual([(r.payment_methods, r.price) for r in model.query.order_by(model.date)],
                                  [("Zelle", 5.25)] + [("Venmo, Cash", 8.50)] * 3)
 
+    def test_no_paid_creation_or_price_switch_in_email_only_mode(self):
+        app.config["MEETUPS_ENABLED"] = False
+        for kind, model in MODELS:
+            data = {**OFFER, "listing_type": kind}
+            self.post({**data, "weeks": "3"}, 400)
+            self.assertEqual(model.query.count(), 0)
+            self.post({**data, "price": "0"})
+            self.post(data, 400, f"/edit_listing/{model.query.one().id}")
+            self.assertEqual(model.query.one().price, 0)
+
     def test_new_free_swipes_without_payment_fields(self):
+        app.config["MEETUPS_ENABLED"] = False
         for kind, model in MODELS:
             data = {**OFFER, "price": "0", "listing_type": kind}
             del data["payment_methods[]"]

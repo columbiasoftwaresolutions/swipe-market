@@ -110,8 +110,7 @@ class SecurityBoundaryTests(unittest.TestCase):
             'date': '2099-01-01',
             'start_time': '12:00',
             'end_time': '13:00',
-            'price': '5',
-            'payment_methods[]': 'Cash',
+            'price': '0',
         })
         self.assertEqual(response.status_code, 302)
         listings = SellerListing.query.order_by(SellerListing.id).all()

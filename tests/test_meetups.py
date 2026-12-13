@@ -64,8 +64,11 @@ class MeetupTests(unittest.TestCase):
     def create(self, who=BOB, **overrides):
         return self.client(who).post(URL, json={**self.data, **overrides}, base_url=BASE)
 
-    def action(self, actor, key, verb):
-        return self.client(actor).post(f"{URL}/{key}/{verb}", json={}, base_url=BASE)
+    def action(self, actor, key, verb, **payload):
+        return self.client(actor).post(f"{URL}/{key}/{verb}", json=payload, base_url=BASE)
+
+    def report(self, actor, key, reason):
+        return self.action(actor, key, "report", reason=reason)
 
     def inbox(self, actor):
         return self.client(actor).get(URL, base_url=BASE).json["meetups"]
@@ -118,10 +121,16 @@ class MeetupTests(unittest.TestCase):
         db.session.commit()
         self.assertEqual(self.create(price=0).status_code, 400)
         data = self.create(price=0, payment="None", hall="Hewitt").json["meetup"]
-        self.assertEqual(self.action(ALICE, data["id"], "accept").status_code, 200)
+        result = self.action(ALICE, data["id"], "accept").json["meetup"]
+        self.assertEqual(result["contact_email"], BOB)
+        self.assertFalse(result["can_report"])
         self.assertEqual(Meetup.reserved_keys(), {("seller", self.data["listing_id"])})
         self.assertEqual(self.create(listing_type="buyer").status_code, 200)
         self.assertEqual(self.create(CAROL, price=0, payment="None").status_code, 409)
+        self.assertEqual(self.report(BOB, data["id"], "advance_payment").status_code, 409)
+        # Free swipes still work with no arrival step.
+        self.assertEqual(self.action(BOB, data["id"], "complete").status_code, 200)
+        self.assertEqual(self.action(ALICE, data["id"], "complete").json["meetup"]["status"], "completed")
 
     def test_privacy_owner_only_and_decline(self):
         data = self.create().json["meetup"]
@@ -145,10 +154,10 @@ class MeetupTests(unittest.TestCase):
         first = self.create().json["meetup"]["id"]
         self.assertEqual(self.create().status_code, 409)
         second = self.create(CAROL).json["meetup"]["id"]
-        self.assertEqual(self.action(ALICE, second, "accept").json["meetup"]["contact_email"], CAROL)
+        self.assertIsNone(self.action(ALICE, second, "accept").json["meetup"]["contact_email"])
         self.assertEqual(self.action(ALICE, first, "accept").status_code, 409)
         self.assertEqual(self.inbox(BOB)[0]["status"], "canceled")
-        self.assertEqual(self.inbox(CAROL)[0]["contact_email"], ALICE)
+        self.assertIsNone(self.inbox(CAROL)[0]["contact_email"])
         self.assertEqual(self.action(CAROL, second, "cancel").status_code, 200)
         self.assertTrue(self.listing().is_active)
         self.assertIsNone(self.inbox(CAROL)[0]["contact_email"])
@@ -183,9 +192,16 @@ class MeetupTests(unittest.TestCase):
 
     def test_arrival_confirmations_and_counts(self):
         key = self.reserve()
+        self.assertEqual(self.action(BOB, key, "complete", arrived=True, price=0).status_code, 409)
         self.assertTrue(self.action(ALICE, key, "arrive").json["meetup"]["arrived"])
         self.assertTrue(self.inbox(BOB)[0]["other_arrived"])
+        self.assertIsNone(self.inbox(BOB)[0]["contact_email"])
+        self.assertIsNone(self.inbox(ALICE)[0]["contact_email"])
+        for actor in (ALICE, BOB):
+            self.assertEqual(self.action(actor, key, "complete").status_code, 409)
         self.assertEqual(self.action(ALICE, key, "arrive").status_code, 409)
+        self.assertEqual(self.action(BOB, key, "arrive").json["meetup"]["contact_email"], ALICE)
+        self.assertEqual(self.inbox(ALICE)[0]["contact_email"], BOB)
         self.assertEqual(self.action(BOB, key, "complete").json["meetup"]["status"], "accepted")
         self.assertEqual(self.action(BOB, key, "complete").status_code, 409)
         self.assertEqual(Meetup.completed_counts(), {})
@@ -193,6 +209,7 @@ class MeetupTests(unittest.TestCase):
         self.assertEqual(result["status"], "completed")
         self.assertIsNone(result["contact_email"])
         self.assertEqual(self.action(ALICE, key, "cancel").status_code, 409)
+        self.assertEqual(self.report(ALICE, key, "no_payment").status_code, 409)
         self.assertTrue(Meetup.is_reserved("seller", self.data["listing_id"]))
         self.assertEqual(Meetup.completed_counts(), {self.people[0]: 1, self.people[1]: 1})
         self.assertFalse(self.listing().is_active)
@@ -207,10 +224,178 @@ class MeetupTests(unittest.TestCase):
         self.assertEqual(self.action(ALICE, key, "arrive").status_code, 409)
         self.assertTrue(self.listing().is_active)
 
-    def test_cancel_does_not_revive_when_partly_completed(self):
+    def test_paid_both_checked_in_cannot_cancel_even_before_completion(self):
         key = self.reserve()
-        self.action(BOB, key, "complete")
+        for actor in (BOB, ALICE):
+            self.assertEqual(self.action(actor, key, "arrive").status_code, 200)
+        self.assertEqual(self.action(BOB, key, "cancel").status_code, 409)
+        self.assertEqual(self.action(BOB, key, "complete").status_code, 200)
+        self.assertEqual(self.action(ALICE, key, "cancel").status_code, 409)
+        self.assertEqual(self.report(ALICE, key, "no_payment").status_code, 200)
+        self.assertEqual(self.action(ALICE, key, "complete").status_code, 409)
+        self.assertEqual(Meetup.completed_counts(), {})
+        self.assertFalse(self.listing().is_active)
+
+    def test_reports_reject_nonparticipants_bad_requests_and_ineligible_meetups(self):
+        key = self.create().json["meetup"]["id"]
+        self.assertEqual(self.report(BOB, key, "advance_payment").status_code, 409)
+        self.assertEqual(self.action(ALICE, key, "accept").status_code, 200)
+        self.mail.reset_mock()
+        self.assertEqual(self.report(CAROL, key, "no_payment").status_code, 404)
+        self.assertEqual(app.test_client().post(f"{URL}/{key}/report", json={"reason": "no_payment"},
+                                                base_url=BASE).status_code, 401)
+        for reason in (None, True, [], {}, "", "no_payment", "something else"):
+            self.assertEqual(self.report(BOB, key, reason).status_code, 400)
+        self.assertEqual(self.action(BOB, key, "report", reason="no_swipe", owner_issue="no_payment").status_code, 400)
+        self.assertFalse(self.inbox(BOB)[0]["flagged"])
+        self.mail.assert_not_called()
         self.assertEqual(self.action(ALICE, key, "cancel").status_code, 200)
+        self.assertEqual(self.report(BOB, key, "no_swipe").status_code, 409)
+        pending = self.create().json["meetup"]["id"]
+        self.now.return_value = NOON + timedelta(minutes=11)
+        self.assertFalse(self.inbox(BOB)[0]["can_report"])
+        self.assertEqual(self.report(BOB, pending, "no_show").status_code, 409)
+
+    def test_buyer_listing_roles_come_from_listing_and_both_reports_stay_private(self):
+        key = self.create(listing_type="buyer").json["meetup"]["id"]
+        self.action(ALICE, key, "accept")
+        self.mail.reset_mock()
+        self.assertEqual(self.report(ALICE, key, "no_payment").status_code, 400)
+        for reason in ("no_swipe", "advance_payment"):
+            self.assertEqual(self.report(BOB, key, reason).status_code, 400)
+        result = self.report(ALICE, key, "no_swipe").json["meetup"]
+        self.assertTrue(result["flagged"])
+        self.assertEqual(result["my_issue"], "no_swipe")
+        self.assertFalse(result["can_report"])
+        self.assertEqual(self.report(ALICE, key, "advance_payment").status_code, 409)
+        other = self.inbox(BOB)[0]
+        self.assertTrue(other["can_report"])
+        self.assertIsNone(other["my_issue"])
+        self.assertNotIn("no_swipe", str(other))
+        second = self.report(BOB, key, "no_payment")
+        self.assertEqual(second.json["meetup"]["my_issue"], "no_payment")
+        self.assertNotIn("no_swipe", second.text)
+        self.assertNotIn("no_payment", str(self.inbox(ALICE)))
+        self.assertEqual(self.inbox(ALICE)[0]["my_issue"], "no_swipe")
+        self.mail.assert_not_called()
+
+    def test_report_locks_exchange_and_survives_blocking(self):
+        key = self.reserve()
+        self.mail.reset_mock()
+        result = self.report(BOB, key, "advance_payment").json
+        self.assertTrue(result["success"])
+        self.assertNotIn("notification_sent", result)
+        for actor in (ALICE, BOB):
+            data = self.inbox(actor)[0]
+            self.assertFalse(data["can_check_in"])
+            self.assertIsNone(data["contact_email"])
+            self.assertTrue(data["flagged"])
+            for action in ("cancel", "arrive", "complete", "accept"):
+                self.assertEqual(self.action(actor, key, action).status_code, 409)
+        self.assertEqual(self.client(ALICE).post("/api/block_user", json={"blocked_uni": "bob"},
+                                                base_url=BASE).status_code, 200)
+        db.session.remove()
+        stored = db.session.get(Meetup, key)
+        self.assertEqual(stored.requester_issue, "advance_payment")
+        self.assertEqual(stored.status, "accepted")
+        self.assertFalse(self.listing().is_active)
+        self.assertEqual(self.create(CAROL).status_code, 409)
+        self.assertEqual(Meetup.completed_counts(), {})
+        self.mail.assert_not_called()
+
+    def test_no_exchange_is_available_to_both_after_arrival_and_hides_contact(self):
+        key = self.reserve()
+        self.action(ALICE, key, "arrive")
+        self.action(BOB, key, "arrive")
+        self.mail.reset_mock()
+        for actor in (BOB, ALICE):
+            response = self.report(actor, key, "no_exchange").json["meetup"]
+            self.assertEqual(response["my_issue"], "no_exchange")
+            self.assertIsNone(response["contact_email"])
+            self.assertFalse(response["can_check_in"])
+        self.assertFalse(self.listing().is_active)
+        self.mail.assert_not_called()
+
+    def test_no_exchange_before_check_in_is_allowed(self):
+        key = self.reserve()
+        self.assertEqual(self.report(ALICE, key, "no_exchange").status_code, 200)
+        self.assertEqual(self.action(BOB, key, "arrive").status_code, 409)
+        self.assertFalse(self.listing().is_active)
+
+    def test_one_check_in_preserves_reporting_window_despite_cancel_or_block(self):
+        key = self.reserve()
+        self.action(BOB, key, "arrive")
+        self.mail.reset_mock()
+        for actor in (ALICE, BOB):
+            self.assertEqual(self.action(actor, key, "cancel").status_code, 409)
+        self.assertEqual(self.client(ALICE).post("/api/block_user", json={"blocked_uni": "bob"},
+                                                base_url=BASE).status_code, 200)
+        for actor in (ALICE, BOB):
+            data = self.inbox(actor)[0]
+            self.assertTrue(data["report_only"])
+            self.assertTrue(data["can_report"])
+            self.assertFalse(data["can_check_in"])
+            self.assertIsNone(data["contact_email"])
+            self.assertNotIn("other_arrived", data)
+            self.assertNotIn("other_completed", data)
+            self.assertEqual(self.action(actor, key, "arrive").status_code, 409)
+        self.now.return_value = NOON + timedelta(minutes=10)
+        reported = self.report(BOB, key, "no_show").json["meetup"]
+        self.assertTrue(reported["report_only"])
+        self.assertEqual(reported["my_issue"], "no_show")
+        self.assertIsNone(reported["contact_email"])
+        self.assertNotIn("no_show", str(self.inbox(ALICE)[0].values()))
+        self.assertEqual(self.report(ALICE, key, "no_exchange").status_code, 200)
+        self.mail.assert_not_called()
+        self.assertFalse(self.listing().is_active)
+        self.now.return_value = NOON + timedelta(days=1, minutes=11)
+        self.assertEqual(self.inbox(ALICE), [])
+        self.assertEqual(self.inbox(BOB), [])
+
+    def test_block_after_both_arrivals_does_not_reopen(self):
+        key = self.reserve()
+        for actor in (ALICE, BOB):
+            self.action(actor, key, "arrive")
+        self.assertEqual(self.client(BOB).post("/api/block_user", json={"blocked_uni": "alice"},
+                                              base_url=BASE).status_code, 200)
+        self.assertFalse(self.listing().is_active)
+        self.assertEqual(self.create(CAROL).status_code, 409)
+
+    def test_no_show_only_from_appointment_until_24_hours_after_it(self):
+        key = self.reserve()
+        self.mail.reset_mock()
+        at = NOON + timedelta(minutes=10)
+        self.now.return_value = at - timedelta(minutes=1)
+        self.assertFalse(self.inbox(BOB)[0]["can_report_no_show"])
+        self.assertEqual(self.report(BOB, key, "no_show").status_code, 409)
+        self.now.return_value = at
+        self.assertTrue(self.inbox(BOB)[0]["can_report_no_show"])
+        self.assertEqual(self.report(BOB, key, "no_show").status_code, 200)
+        self.now.return_value = at + timedelta(hours=24)
+        data = self.inbox(ALICE)[0]
+        self.assertEqual(data["status"], "expired")
+        self.assertTrue(data["can_report_no_show"])
+        self.assertEqual(self.report(ALICE, key, "no_show").status_code, 200)
+        self.assertTrue(Meetup.is_reserved("seller", self.data["listing_id"]))
+        self.mail.assert_not_called()
+
+    def test_no_report_more_than_24_hours_after_meetup(self):
+        key = self.reserve()
+        self.now.return_value = NOON + timedelta(days=1, minutes=11)
+        self.assertFalse(self.inbox(BOB)[0]["can_report"])
+        self.assertEqual(self.report(BOB, key, "no_show").status_code, 409)
+        self.assertFalse(self.inbox(BOB)[0]["flagged"])
+
+    def test_failed_report_rolls_back_without_leaking_reason(self):
+        key = self.reserve()
+        self.mail.reset_mock()
+        with patch.object(db.session, "commit", side_effect=SQLAlchemyError("failure")):
+            result = self.report(BOB, key, "advance_payment")
+        self.assertEqual(result.status_code, 503)
+        self.assertNotIn("advance_payment", result.text)
+        self.assertFalse(self.inbox(BOB)[0]["flagged"])
+        self.assertFalse(self.inbox(ALICE)[0]["flagged"])
+        self.mail.assert_not_called()
         self.assertFalse(self.listing().is_active)
 
     def test_late_cancel_keeps_listing_closed(self):

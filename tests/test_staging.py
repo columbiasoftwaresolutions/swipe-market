@@ -36,6 +36,27 @@ class StagingTests(unittest.TestCase):
                                      STAGING_ALERTS=alerts, MEETUPS_ENABLED="1", ALERTS_ENABLED="1")
                 self.assertEqual(result.returncode, 0, result.stderr)
 
+    def test_email_settings_do_not_enable_texting_or_imply_opt_in(self):
+        settings = dict(STAGING_MEETUPS="1", STAGING_DELIVERY="email",
+                        STAGING_DELIVERY_RECIPIENTS='{"tester@columbia.edu":null}',
+                        STAGING_GMAIL_CLIENT_ID="test.apps.googleusercontent.com",
+                        STAGING_GMAIL_CLIENT_SECRET="fixture-only-secret")
+        failed = self.launch("-c", "import staging", **settings)
+        self.assertNotEqual(failed.returncode, 0)
+        self.assertNotIn("fixture-only-secret", failed.stderr)
+        result = self.launch("-c", """
+from unittest.mock import patch
+with patch("requests.Session.request", side_effect=AssertionError("Unexpected HTTP")):
+    from staging import app
+    d = app.extensions['test_delivery']
+    email = 'tester@columbia.edu'
+    assert d.preferences(email) == dict(sms=False, email=False, sms_available=False,
+                                        email_available=True, phone_suffix=None)
+    assert d.update(email, {"sms": True, "email": True}, None) is None
+    assert not d.subscriptions
+""", STAGING_GMAIL_REFRESH_TOKEN="fixture-only-token", **settings)
+        self.assertEqual(result.returncode, 0, result.stderr)
+
 
 def rehearse():
     from unittest.mock import patch
@@ -50,10 +71,11 @@ def rehearse():
         assert str(db.engine.url) == "sqlite:///:memory:"
         tables = set(inspect(db.engine).get_table_names())
         assert ("swipe_meetup" in tables) == meetups and ("swipe_alert" in tables) == alerts
-        assert len(tables) == 5 + meetups + alerts
+        assert ("demo_hold" in tables) == meetups
+        assert len(tables) == 5 + 2 * meetups + alerts
         user = User(name="Test", email="one@barnard.edu")
         db.session.add(SellerListing(user=user, dining_hall="Any", date="2099-01-02",
-            start_time="12:00", end_time="14:00", price=5, payment_methods="Cash"))
+            start_time="12:00", end_time="14:00", price=5 if meetups else 0, payment_methods="Cash" if meetups else "None"))
         db.session.commit()
     c = app.test_client()
     assert c.get("/readyz").status_code == 200
@@ -76,7 +98,8 @@ def rehearse():
             assert "No email was sent." in response.text
         else:
             response = c.post("/api/meetups", base_url=base, json=dict(listing_type="seller",
-                listing_id=1, date="2099-01-02", time="12:20", price=5, hall="Ferris", payment="Cash"))
+                listing_id=1, date="2099-01-02", time="12:20", price=5, hall="Ferris",
+                payment="Test hold", authorize_cents=500))
             assert response.status_code == 200
         if alerts:
             assert c.put("/api/alerts", base_url=base, json=dict(type="seller", hall="Any",

@@ -60,6 +60,12 @@ class Marketplace(unittest.TestCase):
     def send(self, **overrides):
         return self.client.post("/send_connection_email", data={**self.contact, **overrides}, base_url=BASE)
 
+    def make_free(self):
+        for model in (SellerListing, BuyerListing):
+            listing = db.session.get(model, self.key)
+            listing.price, listing.payment_methods = 0, "None"
+        db.session.commit()
+
     def propose(self):
         response = self.client.post("/api/meetups", base_url=BASE, json={
             **self.contact, "hall": "John Jay", "payment": "Cash", "date": ROW["date"],
@@ -94,6 +100,7 @@ class Marketplace(unittest.TestCase):
 
     def test_default_feed_works_without_optional_tables(self):
         # Model registration is not a migration. Exercise the old database shape.
+        self.make_free()
         db.session.remove()
         ListingAlert.__table__.drop(db.engine)
         Meetup.__table__.drop(db.engine)
@@ -103,7 +110,16 @@ class Marketplace(unittest.TestCase):
         self.assertEqual(self.client.get("/api/alerts", base_url=BASE).status_code, 404)
         self.assertEqual(self.send().status_code, 302)
 
+    def test_email_mode_never_introduces_paid_listings_even_if_claimed_free(self):
+        for kind in ("buyer", "seller"):
+            for overrides in ({}, {"price": "0", "payment_methods": "None"}):
+                with self.subTest(kind=kind, overrides=overrides):
+                    self.assertEqual(self.send(listing_type=kind, **overrides).status_code, 409)
+        self.mail.assert_not_called()
+        self.assertEqual(ContactRecord.query.count(), 0)
+
     def test_contact_keys_and_message_privacy(self):
+        self.make_free()
         for kind in ("buyer", "seller"):
             for _ in range(2):
                 self.assertEqual(self.send(listing_type=kind).status_code, 302)
@@ -122,6 +138,7 @@ class Marketplace(unittest.TestCase):
             self.assertIn("Alice &amp; Co", body)
 
     def test_broken_email_does_not_mark_contacted(self):
+        self.make_free()
         self.mail.side_effect = TimeoutError()
         self.assertEqual(self.send().status_code, 302)
         self.assertEqual(ContactRecord.query.count(), 0)
@@ -130,6 +147,7 @@ class Marketplace(unittest.TestCase):
         self.assertEqual(ContactRecord.query.count(), 1)
 
     def test_contact_rollback_on_failed_commit_after_delivery(self):
+        self.make_free()
         with patch.object(db.session, "commit", side_effect=SQLAlchemyError("interrupted")):
             response = self.send()
         self.assertEqual(response.status_code, 302)
@@ -138,6 +156,7 @@ class Marketplace(unittest.TestCase):
         self.mail.assert_called_once()
 
     def test_invalid_inactive_expired_or_self_contacts_never_send(self):
+        self.make_free()
         for changes in ({"listing_type": "other"}, {"listing_id": "abc"}, {"listing_id": 0},
                         {"listing_id": -1}, {"listing_id": 2147483648}):
             self.assertEqual(self.send(**changes).status_code, 400)
@@ -154,6 +173,7 @@ class Marketplace(unittest.TestCase):
         self.mail.assert_not_called()
 
     def test_block_in_either_direction_hides_listings_and_prevents_mail(self):
+        self.make_free()
         for a, b in (("alice", "bob"), ("bob", "alice")):
             block = BlockedUser(blocker_uni=a, blocked_uni=b)
             db.session.add(block)
@@ -206,7 +226,8 @@ class Marketplace(unittest.TestCase):
         self.assertEqual(self.send().status_code, 409)
         key = self.propose()
         with patch("meetups.utc_minute", return_value=datetime(2099, 1, 5, 18)):
-            for actor, action in [(self.owner, "accept"), (self.client, "complete"), (self.owner, "complete")]:
+            for actor, action in [(self.owner, "accept"), (self.client, "arrive"), (self.owner, "arrive"),
+                                  (self.client, "complete"), (self.owner, "complete")]:
                 result = actor.post(f"/api/meetups/{key}/{action}", json={}, base_url=BASE)
                 self.assertEqual(result.status_code, 200)
                 db.session.remove()
