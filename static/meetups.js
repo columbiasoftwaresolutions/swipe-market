@@ -23,6 +23,9 @@
   const validEmail = value => typeof value === 'string' && /^[a-z0-9._+-]+@[a-z0-9.-]+\.[a-z]{2,}$/i.test(value);
   const emailLink = address => 'mailto:' + encodeURIComponent(address).replace('%40', '@');
   const renderDelivery = sandbox && deliverySettings();
+  const savedVenmo = sandbox && node('div', '', 'mu-venmo-profile');
+  if (sandbox) byId('sandbox').append(savedVenmo);
+  let closeReview;
 
   function node(tag, text, className) {
     const el = document.createElement(tag);
@@ -158,7 +161,7 @@
     };
   }
 
-  function renderPreview({messages, delivery, delivery_due}) {
+  function renderPreview({messages, delivery, delivery_due, venmo_profile}) {
     if (!sandbox) return;
     const available = Array.isArray(messages);
     renderDelivery(available && delivery, delivery_due);
@@ -166,9 +169,10 @@
     const showEmail = channels?.email_available ?? true;
     const section = document.querySelector('#mu-sandbox');
     const inbox = document.querySelector('#mu-messages');
-    const snapshot = JSON.stringify([messages, channels]);
+    const snapshot = JSON.stringify([messages, channels, venmo_profile]);
     if (snapshot === lastPreview) return;
     lastPreview = snapshot;
+    renderVenmoProfile(available && venmo_profile);
     clearReply(!available);
     section.hidden = !available;
     if (!available) {
@@ -220,6 +224,7 @@
     if (working || channels?.simulated !== true || !['sms', 'email'].includes(channel) ||
         !channels[channel + '_available'] || !command?.trim()) return;
     working = true;
+    closeReview?.();
     reading?.abort();
     reading = null;
     clearReply(true);
@@ -444,7 +449,8 @@
         card.append(link);
       }
     }
-    card.append(node('strong', disclosure ? 'Sharing your ' + disclosure : 'Your contact sharing is off'));
+    card.append(node('strong', disclosure ? 'Sharing your ' + disclosure
+      : m.venmo?.sharing ? 'Email and phone sharing is off' : 'Your contact sharing is off'));
     card.append(node('p', disclosure ? 'Stopping updates doesn’t stop sharing.' : 'Optional, just for this match.'));
     function control(label, run) {
       const button = node('button', label);
@@ -479,9 +485,119 @@
     }
     if (!sharing.email) control('Share email', trigger => confirm(trigger, 'email'));
     if (!sharing.phone && sharing.phone_available) control('Share phone', trigger => confirm(trigger, 'phone'));
-    if (disclosure) control('Stop sharing', () => setSharing(false, false));
+    if (disclosure) control(m.venmo?.sharing ? 'Stop sharing email and phone' : 'Stop sharing', () => setSharing(false, false));
     card.append(buttons);
     info.append(card);
+  }
+
+  const validUsername = value => typeof value === 'string' && /^[a-zA-Z0-9_-]{5,30}$/.test(value);
+  const revision = value => Number.isSafeInteger(value) && value >= 0;
+
+  function venmoButton(label, onClick) {
+    const button = node('button', label);
+    button.type = 'button';
+    button.onclick = () => !working && button.isConnected !== false && onClick(button);
+    return button;
+  }
+
+  // The preference can outlive the last active meetup. Leave a way to remove
+  // it without having to book another swipe or display the handle in history.
+  function renderVenmoProfile(profile) {
+    savedVenmo.replaceChildren();
+    if (!validUsername(profile?.username) || !revision(profile.revision)) return;
+    savedVenmo.append(
+      node('p', 'Removing your saved Venmo username hides it from every match.'),
+      venmoButton('Remove saved Venmo username', () =>
+        save('/venmo', {username: '', revision: profile.revision}))
+    );
+  }
+
+  function venmoSettings(row, m) {
+    const v = m.venmo;
+    if (!revision(v.revision) || !revision(v.share_revision) || typeof v.sharing !== 'boolean' ||
+        (v.username !== null && !validUsername(v.username))) return;
+    const settings = node('details', '', 'mu-venmo-settings');
+    const input = node('input', '');
+    input.type = 'text';
+    input.autocomplete = 'off';
+    input.autocapitalize = 'none';
+    input.spellcheck = false;
+    input.placeholder = '@sample-name';
+    input.value = v.username || '';
+    input.setAttribute('aria-label', 'Venmo username');
+    const feedback = node('p', '', 'mu-error');
+    feedback.setAttribute('role', 'alert');
+    feedback.id = 'mu-venmo-error-' + m.id;
+    input.setAttribute('aria-describedby', feedback.id);
+    const buttons = node('div', '', 'mu-actions');
+    function share(username) {
+      return save('/' + m.id + '/venmo', {username, revision: v.revision, share_revision: v.share_revision}, m);
+    }
+    const submit = venmoButton('Save and share', () => {
+      const username = input.value.trim().replace(/^@/, '');
+      if (!validUsername(username)) {
+        feedback.textContent = 'Use 5–30 letters, numbers, hyphens or underscores. Don’t paste a link.';
+        input.focus();
+        return;
+      }
+      return share(username);
+    });
+    input.oninput = () => { feedback.textContent = ''; };
+    buttons.append(input, submit);
+    if (v.username) buttons.append(venmoButton('Remove username', () => share('')));
+    const summary = !v.sharing ? 'Venmo username (optional)' : m.arrived && m.other_arrived
+      ? 'Sharing your Venmo username' : 'Venmo username saved for check-in';
+    settings.append(
+      node('summary', summary),
+      node('p', 'Use a sample username. Saving shares it with this buyer and future Venmo buyers only after both check-ins.'),
+      buttons, feedback
+    );
+    if (v.username) settings.append(node('p', 'Changing or removing it hides the old name everywhere. Copies can’t be recalled.'));
+    if (v.sharing) {
+      const hide = venmoButton('Hide contact for this meetup', () => save('/' + m.id + '/hide', {}, m));
+      settings.append(node('p', 'Hiding your username for this meetup also hides your email and phone here.'), hide);
+    }
+    row.append(settings);
+  }
+
+  function canReview(m) {
+    return sandbox && m?.status === 'accepted' && !m.flagged && !m.report_only &&
+      m.can_check_in === true && m.arrived === true && m.other_arrived === true &&
+      !m.completed && !m.other_completed && m.payment === 'Venmo' && Number.isFinite(m.price) && m.price > 0 &&
+      ['seller', 'buyer'].includes(m.listing_type) && m.is_owner === (m.listing_type === 'buyer') &&
+      m.venmo?.received === false && (m.venmo.username == null || validUsername(m.venmo.username));
+  }
+
+  function reviewPayment(info, trigger, prior, fresh) {
+    // Never use an old handle or silently redirect a buyer to a new one.
+    // This preview has no external link, payment request or "paid" callback.
+    if (!canReview(fresh) || !canReview(prior) || trigger.isConnected === false || document.hidden ||
+        ['id', 'listing_type', 'listing_id', 'is_owner', 'date', 'time', 'at_utc', 'hall', 'price', 'payment']
+          .some(field => fresh[field] !== prior[field]) || fresh.venmo.username !== prior.venmo.username) {
+      throw new Error('The meetup or recipient changed. Refresh and check with your match.');
+    }
+    const box = node('div', '', 'mu-venmo-review');
+    box.tabIndex = -1;
+    box.setAttribute('role', 'region');
+    box.setAttribute('aria-label', 'Venmo payment review');
+    function close() {
+      box.remove();
+      trigger.hidden = false;
+      closeReview = null;
+    }
+    closeReview = close;
+    trigger.hidden = true;
+    box.append(
+      node('strong', 'Simulation only · ' + money.format(fresh.price) + ' · Meetup #' + fresh.id),
+      node('p', 'Do not send money. Swipe Market can’t verify this account or payment.', 'mu-warning'),
+      node('strong', fresh.venmo.username ? '@' + fresh.venmo.username : 'No username shared'),
+      node('p', 'Confirm the recipient in person or scan the seller’s own QR code. For a personal profile, only proceed if you can tag the payment as a purchase.'),
+      node('p', 'Match the payment note to meetup #' + fresh.id + '. Never share a private reply code.'),
+      node('p', 'If a payment is pending or you’re unsure, don’t pay again. Check your own activity.'),
+      venmoButton('Close review', () => { close(); trigger.focus(); })
+    );
+    info.append(box);
+    box.focus();
   }
 
   function expiredReason(m) {
@@ -504,7 +620,8 @@
       b.onclick = () => {
         if (working || b.isConnected === false) return;
         if (key === 'find') return findAnother(buyer);
-        if (['complete', 'report', 'block'].includes(key) || (key === 'cancel' && m.status === 'accepted')) {
+        if (key === 'review') return save('/' + m.id + '/review', {}, m, fresh => reviewPayment(info, b, m, fresh));
+        if (['received', 'complete', 'report', 'block'].includes(key) || (key === 'cancel' && m.status === 'accepted')) {
           return askInRow(container, b, m, key, buyer);
         }
         return save('/' + m.id + '/' + key, {}, m);
@@ -513,6 +630,8 @@
     };
     const summary = !m.price ? 'Free' : money.format(m.price) + ' · ' + m.payment + ' in person';
     const bothHere = m.arrived && m.other_arrived;
+    const venmo = sandbox && m.payment === 'Venmo' && m.price > 0;
+    const seller = ['buyer', 'seller'].includes(m.listing_type) && m.is_owner === (m.listing_type === 'seller');
     const labels = {
       pending: m.is_owner ? 'New request' : 'Waiting for a reply',
       accepted: m.completed ? 'Waiting for the other student' : m.other_completed ? 'Your confirmation needed' : 'Confirmed',
@@ -553,8 +672,21 @@
           next('Check-in opens ' + deadline(m, -15) + '.');
         } else if (m.price && !bothHere && m.arrived) {
           next('You’ve checked in. Waiting for the other student to check in.');
+        } else if (venmo && bothHere && m.venmo?.received !== true) {
+          if (m.venmo?.received !== false || m.other_completed || !Number.isFinite(m.price) ||
+              m.arrived !== true || m.other_arrived !== true || m.can_check_in !== true || (!seller && !canReview(m))) {
+            next('Venmo review unavailable. Refresh before proceeding.');
+          } else if (buyer) {
+            next('Test only. Don’t send money. Wait for the seller to check their own Venmo activity.');
+            action('review', 'Review ' + money.format(m.price) + ' Venmo payment', true);
+          } else {
+            next('Test only. Check your own Venmo activity before swiping them in. A screenshot isn’t proof.');
+            action('received', 'Check Venmo receipt', true);
+          }
         } else if (!m.price || bothHere) {
           next(!m.price ? 'Confirm only after the free swipe. No payment is needed.'
+            : venmo ? buyer ? 'The seller reported receiving payment. Don’t pay again. Confirm only after entry.'
+              : 'You reported receiving payment. Confirm the swipe separately once they’re in.'
             : buyer ? 'Exchange payment and entry together. Confirm only once you’re in and have paid.'
             : 'Check the cash or your own account. Confirm only after entry and payment. A screenshot isn’t proof.');
           if (m.price) info.append(node('p', 'Check-ins are self-reported. Swipe Market cannot verify payment or entry.'));
@@ -571,6 +703,7 @@
       }
       info.append(node('p', 'Both must confirm by ' + deadline(m, 30) + '.'));
       if (!m.price || (!m.arrived && !m.other_arrived)) action('cancel', 'Cancel meetup');
+      if (venmo && seller && !m.completed && !m.other_completed && m.venmo?.received === false) venmoSettings(row, m);
       if (sandbox) contactOptions(row, m);
       else if (m.contact_email && (!m.price || bothHere)) {
         const contact = node('a', m.contact_email);
@@ -599,6 +732,7 @@
   }
 
   function render(meetups, preserveNotice = false) {
+    closeReview?.();
     const prior = new Map(current.map(m => [m.id, m.status]));
     const ended = meetups.find(m => ['accepted', 'pending'].includes(prior.get(m.id)) &&
       !['accepted', 'pending'].includes(m.status));
@@ -703,7 +837,10 @@
         render(data.meetups, preserveNotice);
       }
     } catch (err) {
-      if (controller === reading) announce(err.message, true);
+      if (controller === reading) {
+        closeReview?.();
+        announce(err.message, true);
+      }
     } finally {
       if (controller === reading) reading = null;
     }
@@ -715,17 +852,24 @@
     if (working) return;
     const original = [...actions.children];
     const complete = action === 'complete';
+    const received = action === 'received';
     const report = action === 'report';
     const block = action === 'block';
     const prompt = !m.price ? 'Did the swipe take place?'
       : buyer ? 'Did you get in and pay ' + money.format(m.price) + '?'
       : 'Did you swipe them in and receive ' + money.format(m.price) + '?';
-    const question = node('strong', block ? 'Block this match?' : report ? 'What happened?' : complete ? prompt : 'Cancel for both students?');
+    const question = node('strong', block ? 'Block this match?' : report ? 'What happened?' : complete ? prompt
+      : received ? 'Does your own Venmo activity show this payment?' : 'Cancel for both students?');
     const back = node('button', 'Go back');
-    const yes = node('button', block ? 'Yes, block match' : report ? 'Save report' : complete ? 'Confirm swipe' : 'Yes, cancel meetup', 'mu-primary');
+    const yes = node('button', block ? 'Yes, block match' : report ? 'Save report' : complete ? 'Confirm swipe'
+      : received ? 'I received ' + money.format(m.price) : 'Yes, cancel meetup', 'mu-primary');
     back.type = yes.type = 'button';
     const choices = [];
     let reason;
+    if (received) {
+      choices.push(node('p', 'Simulation only. Match the payer and ' + money.format(m.price) + ' in your own Venmo app. Check that the payment is new and the note matches meetup #' + m.id + '. A request, pending transfer or screenshot doesn’t count.'),
+        node('p', 'This records your statement only. You’ll both confirm entry separately.'));
+    }
     if (block) {
       choices.push(node('p', 'This hides your listings and contact details from each other and cancels open requests and cancelable meetups between you. Paid meetups already checked in or flagged stay open for reports only. Previously saved contact details can’t be recalled.'));
     }
@@ -741,7 +885,7 @@
       reason.append(new Option('We couldn’t finish the exchange', 'no_exchange'));
       yes.disabled = true;
       reason.onchange = () => { yes.disabled = !reason.value; };
-      choices.push(reason, node('p', 'This pauses the exchange for both students and prevents completion or relisting. Your reason stays private. Swipe Market can’t reverse a payment.'));
+      choices.push(reason, node('p', 'This pauses the exchange for both students and prevents completion or relisting. Your match won’t see the reason. A designated reviewer may see it. Swipe Market can’t reverse a payment.'));
     }
     function restore() {
       actions.onkeydown = null;
@@ -753,7 +897,7 @@
       if (event.key === 'Escape') restore();
     };
     yes.onclick = () => {
-      if (report && !reason.value) return;
+      if (working || yes.isConnected === false || (report && !reason.value)) return;
       restore();
       return save('/' + m.id + '/' + action, report ? {reason: reason.value} : {}, m);
     };
@@ -764,8 +908,11 @@
   function receipt(path, payload, meetup, previous) {
     const key = path.split('/').pop();
     switch (key) {
+      case 'venmo': return payload.username ? 'Username saved for this and future Venmo meetups.' : 'Venmo username removed for all matches.';
+      case 'hide': return 'You hid your Venmo username, email and phone for this meetup.';
+      case 'received': return 'Receipt recorded as your statement. Both students still need to confirm entry.';
       case 'share': return payload.email || payload.phone ? 'Contact sharing updated for this meetup.' : 'You stopped sharing your contact details.';
-      case 'report': return 'Report saved. This exchange is paused.';
+      case 'report': return 'Report saved. This exchange is paused. For a payment issue, check your own activity and contact the payment provider. Don’t pay again.';
       case 'complete': return meetup.status === 'completed' ? 'Swipe complete. Both students confirmed.' : 'Your confirmation was saved. Waiting for your match.';
       case 'accept': return 'Meetup accepted. The swipe is reserved.';
       case 'arrive': return 'You checked in at ' + meetup.hall + '.';
@@ -775,9 +922,10 @@
     }
   }
 
-  async function save(path, payload, previous) {
+  async function save(path, payload, previous, review) {
     if (working) return;
     working = true;
+    closeReview?.();
     clearReply(true);
     // A pre-mutation response must never overwrite a newer accepted/canceled meetup.
     reading?.abort();
@@ -786,7 +934,20 @@
     controls.forEach(el => el.disabled = true);
     error.textContent = '';
     try {
-      const {meetup, notification_sent, listing} = await api(path, payload, new AbortController());
+      const {meetup, notification_sent, listing, venmo_profile} = await api(path, payload, new AbortController());
+      if (review) {
+        announce('');
+        review(meetup);
+        return;
+      }
+      if (path === '/venmo') {
+        renderVenmoProfile(venmo_profile);
+        // Clear usernames embedded in any cached settings before reloading.
+        render([]);
+        announce(receipt(path, payload));
+        showPanel();
+        return;
+      }
       if (path.endsWith('/availability')) {
         openProposal(listing, previous);
         return;
@@ -834,7 +995,10 @@
   dialog.addEventListener('cancel', event => { if (working) event.preventDefault(); });
   document.querySelector('#mu-close').onclick = () => dialog.close();
   refreshButton.onclick = () => refresh(true);
-  document.addEventListener('visibilitychange', () => refresh());
+  document.addEventListener('visibilitychange', () => {
+    if (document.hidden) closeReview?.();
+    else refresh();
+  });
   setInterval(() => refresh(), 30000);
   refresh();
 })();
