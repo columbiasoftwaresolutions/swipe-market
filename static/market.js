@@ -98,6 +98,8 @@
   function showListings() {
     const now = clock(new Date());
     const filter = currentFilters();
+    const focused = document.activeElement;
+    const focusedCard = focused?.closest('.market-card');
     const buying = filter.type === 'seller';
     const visible = [];
     for (const row of rows) {
@@ -119,6 +121,13 @@
       // Move existing nodes only when the order changes. Keep sign-in,
       // contact and owner handlers as well as keyboard focus intact.
       if (list.children[i] !== el) list.insertBefore(el, list.children[i]);
+    }
+    // Moving a focused node with insertBefore can send keyboard focus back to the body.
+    if (focusedCard?.hidden) byId('market-results').focus({preventScroll: true});
+    else if (focusedCard && focused !== document.activeElement) focused.focus({preventScroll: true});
+    if (linkedId) {
+      const card = byId(linkedId);
+      byId('market-unavailable').hidden = !!card && !card.hidden;
     }
     // Keep owner controls reachable without counting a student's own post as a match.
     const mine = visible.filter(row => row.own);
@@ -162,6 +171,11 @@
   }
 
   function updateFilters(save) {
+    if (save && linkedId) {
+      // Hiding a post through an intentional new search is not an availability change.
+      linkedId = null;
+      byId('market-unavailable').hidden = true;
+    }
     const filter = currentFilters();
     for (const tab of tabs) {
       const selected = tab.dataset.type === filter.type;
@@ -266,6 +280,7 @@
   } catch { /* Unavailable storage is fine. Filtering remains local. */ }
 
   const target = /^#listing-(buyer|seller)-\d+$/.exec(location.hash);
+  let linkedId = target ? location.hash.slice(1) : null;
   const requested = target ? target[1] : new URLSearchParams(location.search).get('type');
   if (['buyer', 'seller'].includes(requested)) {
     // A direct link to a posted or edited listing must not be hidden
@@ -283,10 +298,6 @@
     if (!target && age >= 0 && age < 10 * 60 * 1000) restoreFilters(saved);
   } catch { /* Ignore inaccessible storage and malformed data. */ }
   updateFilters(false);
-  if (target) {
-    const card = byId(location.hash.slice(1));
-    if (!card || card.hidden) byId('market-unavailable').hidden = false;
-  }
   document.addEventListener('meetups:change', showListings);
   feed.dataset.ready = 'true';
   document.dispatchEvent(new CustomEvent('market:ready'));

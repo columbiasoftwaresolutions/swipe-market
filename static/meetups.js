@@ -15,7 +15,7 @@
     day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23'
   });
   const money = new Intl.NumberFormat('en-US', {style: 'currency', currency: 'USD'});
-  let selected, reading, working = false;
+  let selected, reading, working = false, staleInbox = false;
   let current = [];
   let lastPreview, channels;
   const byId = id => document.querySelector('#mu-' + id);
@@ -207,6 +207,16 @@
     if (clearDraft) byId('command').value = '';
   }
 
+  // A successful change can invalidate contact details and action codes before
+  // the next read finishes. Keep the delivery settings and open inbox in place.
+  function clearMessages() {
+    if (!sandbox) return;
+    lastPreview = undefined;
+    byId('messages').replaceChildren();
+    byId('message-count').textContent = 'Refreshing previews…';
+    clearReply(true);
+  }
+
   function quickReplies(container, channel, commands) {
     if (!Array.isArray(commands)) return;
     for (const command of commands) {
@@ -233,9 +243,12 @@
     picker.value = channel;
     picker.disabled = byId('command').disabled = true;
     output.textContent = 'Checking your reply…';
+    let submitted = false;
     try {
       const result = await api('/reply', {channel, command: command.trim()}, new AbortController());
       if (panel.isConnected === false) return;
+      submitted = true;
+      clearMessages();
       // A reply can change the student’s preferences, contact access,
       // proposals and available commands in one transaction.
       const data = await api('', null, new AbortController());
@@ -263,7 +276,10 @@
       output.focus();
     } catch (err) {
       if (panel.isConnected === false) return;
-      if (channels?.simulated) output.textContent = err.message;
+      if (submitted) {
+        staleDetails(err.message, 'Reply submitted.');
+        showPanel();
+      } else if (channels?.simulated) output.textContent = err.message;
       else announce(err.message, true);
     } finally {
       if (panel.isConnected !== false) picker.disabled = byId('command').disabled = false;
@@ -327,20 +343,38 @@
   fields.time.addEventListener('input', checkOverlap);
   fields.time.addEventListener('change', checkOverlap);
 
-  function easternNow() {
-    const now = Object.fromEntries(nyClock.formatToParts().map(p => [p.type, p.value]));
+  function easternTime(instant) {
+    const now = Object.fromEntries(nyClock.formatToParts(instant).map(p => [p.type, p.value]));
     return {today: [now.year, now.month, now.day].join('-'), thisMinute: minutes(now.hour + ':' + now.minute)};
   }
 
+  // A campus time must round-trip with exactly one of New York's two UTC
+  // offsets. During a clock change the skipped hour has zero matches and
+  // the repeated hour has two, neither of which can identify a reservation.
+  function uniqueMinute(day, minute) {
+    const wall = Date.parse(day + 'T' + hhmm(minute) + ':00Z');
+    if (!Number.isFinite(wall)) return false;
+    return [4, 5].filter(offset => {
+      const local = easternTime(wall + offset * 3600000);
+      return local.today === day && local.thisMinute === minute;
+    }).length === 1;
+  }
+
   function windowFor(card) {
-    const {today, thisMinute} = easternNow();
+    const {today, thisMinute} = easternTime();
     const start = minutes(card.start);
-    const first = card.date === today ? Math.max(start, thisMinute) : start;
-    const last = minutes(card.end) - 1;
+    let first = card.date === today ? Math.max(start, thisMinute) : start;
+    let last = minutes(card.end) - 1;
     if (card.date < today || !Number.isFinite(first + last) || first > last) return null;
+    if (!uniqueMinute(card.date, first)) first = first - first % 60 + 60;
+    if (!uniqueMinute(card.date, last)) last = last - last % 60 - 1;
+    if (first > last) return null;
     // Allow a short walk for same-day requests, even near the end of a listing.
     const ideal = card.date === today ? Math.ceil((thisMinute + 10) / 5) * 5 : first;
-    return {min: hhmm(first), max: hhmm(last), time: hhmm(Math.min(last, Math.max(first, ideal)))};
+    let time = Math.min(last, Math.max(first, ideal));
+    if (!uniqueMinute(card.date, time)) time = time - time % 60 + 60;
+    if (time > last || !uniqueMinute(card.date, time)) return null;
+    return {min: hhmm(first), max: hhmm(last), time: hhmm(time)};
   }
 
   function choices(input, group, all, filter, previous) {
@@ -587,6 +621,8 @@
     }
     closeReview = close;
     trigger.hidden = true;
+    const dismiss = () => { close(); trigger.focus(); };
+    box.onkeydown = event => { if (event.key === 'Escape') dismiss(); };
     box.append(
       node('strong', 'Simulation only · ' + money.format(fresh.price) + ' · Meetup #' + fresh.id),
       node('p', 'Do not send money. Swipe Market can’t verify this account or payment.', 'mu-warning'),
@@ -594,7 +630,7 @@
       node('p', 'Confirm the recipient in person or scan the seller’s own QR code. For a personal profile, only proceed if you can tag the payment as a purchase.'),
       node('p', 'Match the payment note to meetup #' + fresh.id + '. Never share a private reply code.'),
       node('p', 'If a payment is pending or you’re unsure, don’t pay again. Check your own activity.'),
-      venmoButton('Close review', () => { close(); trigger.focus(); })
+      venmoButton('Close review', dismiss)
     );
     info.append(box);
     box.focus();
@@ -642,6 +678,10 @@
     info.append(node('p', formatDay(m.date) + ' at ' + clock(m.time) + ' ET'));
     info.append(node('p', (buyer ? 'Get swiped in' : 'Swipe them in') + ' · ' + summary));
     row.append(info, actions);
+    if (staleInbox) {
+      info.append(node('p', 'Last known details. Refresh meetups before continuing.', 'mu-warning'));
+      return row;
+    }
     const next = text => info.append(node('p', text, 'mu-next'));
     if (m.flagged) {
       next(m.my_issue ? 'Your report was saved. This swipe cannot be completed or relisted.'
@@ -739,7 +779,7 @@
     const latest = meetups.reduce((last, m) => !last || last.id < m.id ? m : last, null);
     // A returning student may have missed the transition while the tab was closed.
     const recent = !current.length && latest && ['declined', 'expired', 'canceled'].includes(latest.status) &&
-      (latest.can_report || latest.date >= easternNow().today) ? latest : null;
+      (latest.can_report || latest.date >= easternTime().today) ? latest : null;
     const changed = ended || recent;
     if (changed && !preserveNotice) {
       history.open = true;
@@ -809,7 +849,9 @@
         render([]);
       }
       const result = await response.json();
+      if (panel.isConnected === false || controller.signal.aborted) throw new Error('This view is no longer active.');
       if (!response.ok || !result.success) throw new Error(result.error || 'Unable to update this meetup.');
+      if (!path && !payload && !Array.isArray(result.meetups)) throw new Error('Meetup details unavailable.');
       return result;
     } catch (err) {
       if (err.name !== 'Error') throw new Error('Check your connection and refresh your meetups before trying again.');
@@ -817,6 +859,15 @@
     } finally {
       clearTimeout(timer);
     }
+  }
+
+  function staleDetails(message, notice = '') {
+    // Keep the time and location available, but don't expose expired commands
+    // or a contact that the other person might have just revoked.
+    staleInbox = true;
+    renderPreview({});
+    render(current, true);
+    announce([notice, message, 'Refresh meetups to check the latest status.'].filter(Boolean).join(' '), true);
   }
 
   async function refresh(manual = false, preserveNotice = false) {
@@ -832,14 +883,14 @@
       // Revoke visible contact details even while someone is using another
       // action. Preserve in-progress prompts when the server state is unchanged.
       if (changed || previousChannels !== channels) clearReply(true);
-      if (manual || changed || previousChannels !== channels || status.classList.contains('mu-error')) {
+      if (manual || staleInbox || changed || previousChannels !== channels || status.classList.contains('mu-error')) {
+        staleInbox = false;
         if (!preserveNotice) announce('');
         render(data.meetups, preserveNotice);
       }
     } catch (err) {
       if (controller === reading) {
-        closeReview?.();
-        announce(err.message, true);
+        staleDetails(err.message, preserveNotice ? status.textContent : '');
       }
     } finally {
       if (controller === reading) reading = null;
@@ -962,7 +1013,11 @@
         return;
       }
       if (dialog.open) dialog.close();
-      render([meetup, ...current.filter(m => m.id !== meetup.id)]);
+      clearMessages();
+      const accepted = path.endsWith('/accept') && meetup.status === 'accepted';
+      render([meetup, ...current.filter(m => m.id !== meetup.id &&
+        !(accepted && m.status === 'pending' && m.listing_type === meetup.listing_type &&
+          m.listing_id === meetup.listing_id))]);
       announce(receipt(path, payload, meetup, previous));
       if (notification_sent === false && !sandbox) status.append(' Email was not sent.');
       showPanel();
@@ -989,6 +1044,19 @@
 
   form.addEventListener('submit', event => {
     event.preventDefault();
+    if (working || !selected || !dialog.open) return;
+    const {today, thisMinute} = easternTime();
+    const minute = minutes(fields.time.value);
+    if (!uniqueMinute(selected.date, minute)) {
+      error.textContent = 'Choose a different time outside the New York clock change.';
+      fields.time.focus();
+      return;
+    }
+    if (selected.date < today || (selected.date === today && minute < thisMinute)) {
+      error.textContent = 'That time has passed. Choose a later time or reload listings.';
+      fields.time.focus();
+      return;
+    }
     save('', {...selected, time: fields.time.value, hall: fields.hall.value,
       payment: selected.price ? fields.payment.value : 'None'});
   });

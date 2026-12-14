@@ -7,7 +7,7 @@ const profileIcon = element('profile-icon');
 const pendingKey = 'swipe-market.pending';
 const filterKey = 'swipe-market.resume-filters.v1';
 let account = null;
-let checking = true;
+let pendingAuth = 'status';
 let waitingToPost = false;
 let failedScript;
 
@@ -50,7 +50,7 @@ document.addEventListener('error', event => {
   const script = event.target;
   if (script?.tagName !== 'SCRIPT' || !script.src.endsWith('//accounts.google.com/gsi/client')) return;
   failedScript = script;
-  if (!account && !checking) googleUnavailable(false);
+  if (!account && !pendingAuth) googleUnavailable(false);
 }, true);
 
 class SignInError extends Error {}
@@ -104,7 +104,7 @@ function requireSignIn(event) {
   } else if (failedScript) {
     googleUnavailable(true);
   } else {
-    notice(checking ? 'Checking your sign-in. Please try again in a moment.'
+    notice(pendingAuth ? 'Checking your sign-in. Please try again in a moment.'
       : waitingToPost ? 'Sign in with your Columbia or Barnard account. Your listing is still here.'
       : 'Sign in with your Columbia or Barnard account to review this swipe.');
     element('g_id_signin').scrollIntoView({block: 'center'});
@@ -141,13 +141,14 @@ function showWelcome() {
 
 element('welcome-form').addEventListener('submit', async event => {
   event.preventDefault();
+  const save = element('welcome-save');
+  if (save.disabled || !account) return;
   const name = element('display-name').value.trim();
   const error = element('welcome-error');
   if (!name) {
     error.textContent = 'Enter a display name.';
     return;
   }
-  const save = element('welcome-save');
   save.disabled = true;
   try {
     const result = await requestJSON('/api/save_user', {email: account.email, name});
@@ -165,7 +166,8 @@ element('welcome-form').addEventListener('submit', async event => {
 });
 
 async function handleCredentialResponse(response) {
-  checking = true;
+  if (pendingAuth === 'google') return;
+  pendingAuth = 'google';
   try {
     const info = await requestJSON('/api/auth/google', {id_token: response.credential});
     if (!info.authenticated) throw new Error('Sign-in failed');
@@ -176,7 +178,7 @@ async function handleCredentialResponse(response) {
   } catch (error) {
     notice(error instanceof SignInError ? error.message : 'Could not sign in. Check your connection and try again.');
   } finally {
-    checking = false;
+    pendingAuth = null;
   }
 }
 
@@ -264,8 +266,11 @@ element('myForm')?.querySelector('form').addEventListener('submit', event => {
   else element('contact-submit').disabled = true;
 });
 
+const removingListings = new Set();
 async function deleteListing(id, type) {
-  if (!requireSignIn() || !confirm('Remove this listing?')) return;
+  const key = type + ':' + id;
+  if (removingListings.has(key) || !requireSignIn() || !confirm('Remove this listing?')) return;
+  removingListings.add(key);
   try {
     const res = await fetch('/delete_listing/' + id, {
       method: 'POST', body: new URLSearchParams({listing_type: type})
@@ -273,6 +278,7 @@ async function deleteListing(id, type) {
     if (!res.ok) throw new Error();
     location.reload();
   } catch {
+    removingListings.delete(key);
     notice('Could not remove this listing. Refresh to check if it’s still available.');
   }
 }
@@ -298,7 +304,8 @@ async function initializeAccount() {
   } catch { /* Storage is optional. */ }
   try {
     const info = await requestJSON('/api/auth/status');
-    if (account) return; // A Google callback already finished.
+    // A Google callback supersedes this check, even if it hasn't finished.
+    if (pendingAuth !== 'status') return;
     account = info.authenticated ? info : null;
     drawAccount();
     if (!account) {
@@ -307,10 +314,11 @@ async function initializeAccount() {
     }
     if (!account.has_profile) showWelcome();
     else if (element('market-feed')) await prepareListings();
+    else if (waitingToPost) finishSignIn();
   } catch {
-    notice('Could not check your account. Refresh the page to try again.');
+    if (pendingAuth === 'status') notice('Could not check your account. Refresh the page to try again.');
   } finally {
-    checking = false;
+    if (pendingAuth === 'status') pendingAuth = null;
   }
 }
 

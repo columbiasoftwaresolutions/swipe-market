@@ -30,9 +30,14 @@
       next.setUTCDate(next.getUTCDate() + 1);
       date.value = next.toISOString().slice(0, 10);
     } else if (when === 'now' || when === 'today') {
-      const now = new Intl.DateTimeFormat('en-US', {
+      const clock = new Intl.DateTimeFormat('en-US', {
         timeZone: 'America/New_York', hourCycle: 'h23', hour: '2-digit', minute: '2-digit',
-      }).format(new Date());
+      });
+      const instant = new Date();
+      const now = clock.format(instant);
+      // Keep the unambiguous default when New York repeats the same hour.
+      if (clock.format(instant.getTime() - 3600000) === now ||
+          clock.format(instant.getTime() + 3600000) === now) return;
       // No end time remains after 23:59. Keep the next valid default then.
       if (now < '23:59') {
         if (date.value !== date.min || end.value <= now) {
@@ -72,8 +77,13 @@
   function updateForm() {
     const buying = kind.value === 'buyer';
     const offering = kind.value === 'seller';
-    const isFree = !free || price.valueAsNumber === 0;
+    // Match parse_listing before converting to a number. Exponents such as
+    // 1e-999 can otherwise round to zero and silently hide the price.
+    const validPrice = /^(?:[0-9]{1,12}(?:\.[0-9]{0,2})?|\.[0-9]{1,2})$/.test(price.value);
+    const isFree = !free || (validPrice && price.valueAsNumber === 0);
     if (free) {
+      price.setCustomValidity(!price.value || validPrice ? '' :
+        'Enter a nonnegative dollar amount with up to two decimal places.');
       free.checked = isFree;
       // Keep the field usable while the student types a decimal such as 0.50.
       document.getElementById('amount-field').hidden = isFree && document.activeElement !== price;
@@ -88,6 +98,8 @@
       payments.hidden = isFree;
     }
     if (!editing) {
+      // Leave room for every weekly date within the supported calendar.
+      date.max = '9999-12-' + (31 - (Number(weeks.value) - 1) * 7);
       document.getElementById('repeat-detail').hidden = weeks.value === '1';
       document.getElementById('repeat-summary').textContent = weeks.value === '1'
         ? 'Repeat weekly' : 'Weekly for ' + weeks.value + ' weeks';
