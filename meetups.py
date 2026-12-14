@@ -63,6 +63,13 @@ def register_meetups(app, db, User, SellerListing, BuyerListing, BlockedUser,
         if result and (result.service is delivery() or (result.simulated and not delivery())):
             return result
 
+    def venmo():
+        # Never read or mutate rehearsal profiles from a production request.
+        return app.extensions.get("venmo_profile") if sandbox() else None
+
+    def venmo_match(row):
+        return sandbox() and row.price > 0 and row.payment == "Venmo"
+
     class Meetup(db.Model):
         __tablename__ = "swipe_meetup"
         id = db.Column(db.Integer, primary_key=True)
@@ -233,6 +240,8 @@ def register_meetups(app, db, User, SellerListing, BuyerListing, BlockedUser,
             )
             if replies() and active:
                 data.update(sharing=replies().choices(self, g.me), **replies().contact(self, g.me))
+                if venmo_match(self) and venmo():
+                    data["venmo"] = venmo().view(self, g.me.id, data["can_check_in"])
             if not report_only:
                 data.update(
                     arrived=self.owner_arrived if mine else self.requester_arrived,
@@ -317,6 +326,20 @@ def register_meetups(app, db, User, SellerListing, BuyerListing, BlockedUser,
             return fail("Check your test delivery settings.", 400)
         return jsonify(success=True, delivery=result)
 
+    @api.post("/venmo")
+    def forget_username():
+        # A seller can revoke sharing even when their last match has closed.
+        profile = venmo()
+        if not profile:
+            return fail("Payment rehearsal unavailable.", 404)
+        data = request.get_json()
+        if set(data) != {"username", "revision"} or data["username"] != "":
+            return fail("Choose Remove username.", 400)
+        if profile.change(g.me.id, "", data["revision"]) is None:
+            return fail("Settings changed. Refresh your meetups.")
+        db.session.commit()
+        return jsonify(success=True, venmo_profile=profile.read(g.me.id))
+
     def deadline(row):
         # The entire minute at +30 is still inside the check-in window.
         return row.at_utc + GRACE + timedelta(minutes=1)
@@ -364,6 +387,8 @@ def register_meetups(app, db, User, SellerListing, BuyerListing, BlockedUser,
         if sandbox():
             from demo_messages import messages_for
             extra = {}
+            if venmo():
+                extra["venmo_profile"] = venmo().read(g.me.id)
             if delivery() and (settings := delivery().preferences(g.me.email.lower())):
                 extra["delivery"] = settings
                 extra["delivery_due"] = any(
@@ -520,6 +545,38 @@ def register_meetups(app, db, User, SellerListing, BuyerListing, BlockedUser,
             return jsonify(success=True, meetup=result)
         if row.flagged:
             return fail("This meetup is locked because a problem was reported.")
+        if action == "hide" and not data and state == "accepted" and replies():
+            replies().change(row, g.me, dict(email=False, phone=False), hide=True)
+            return save(row, "Contact preference updated")
+        if action in ("venmo", "review", "received"):
+            profile = venmo()
+            if (not profile or not replies() or not venmo_match(row) or state != "accepted"
+                    or row.owner_completed or row.requester_completed or profile.receipt(row)):
+                return fail("This payment check is no longer available.")
+            seller = profile.seller(row) == g.me.id
+            if action == "venmo":
+                if not seller:
+                    return fail("Only the student giving the swipe can share a username.", 403)
+                if not profile.share(row, replies().contact_model, data):
+                    return fail("Refresh your meetup and check the Venmo username.", 400)
+                # This is a private setting. No change notification or handle
+                # should go to a provider, including a previously queued reply.
+                result = row.serialize()
+                db.session.commit()
+                return jsonify(success=True, meetup=result)
+            if data or not row.both_here or g.now < row.at_utc - EARLY:
+                return fail("Both students must be checked in for this action.")
+            if action == "review" and not seller:
+                # No write, no redirect and no evidence of payment. The buyer
+                # sees the terms and recipient from this fresh, locked lookup.
+                return jsonify(success=True, meetup=row.serialize())
+            if action != "received" or not seller:
+                return fail("This action is unavailable for your side of this meetup.", 403)
+            record = profile.record(row, replies().contact_model)
+            record.received_at = g.now
+            record.venmo_revision = None
+            record.revision += 1
+            return save(row, "Seller reported receiving payment")
         if action == "share" and state == "accepted" and replies():
             if not replies().change(row, g.me, data):
                 return fail("Choose available contact details to share.", 400)
@@ -541,6 +598,8 @@ def register_meetups(app, db, User, SellerListing, BuyerListing, BlockedUser,
                     return fail()
                 listing.is_active = False
                 row.status = "accepted"
+                if venmo_match(row) and venmo() and replies():
+                    venmo().bind(row, replies().contact_model)
                 db.session.flush()
                 Meetup.withdraw_pending(*key)
                 return save(row, "Meetup accepted")
@@ -549,6 +608,8 @@ def register_meetups(app, db, User, SellerListing, BuyerListing, BlockedUser,
                 return fail("Check in starting 15 minutes before your meetup.")
             if action == "complete" and row.price > 0 and not row.both_here:
                 return fail("Both students must check in before confirming this paid swipe.")
+            if action == "complete" and venmo_match(row) and (not venmo() or not venmo().receipt(row)):
+                return fail("The seller needs to check their own Venmo activity and confirm receipt first.")
             field = ("owner_" if owner else "requester_") + ("arrived" if action == "arrive" else "completed")
             if getattr(row, field):
                 return fail("Already confirmed.")
@@ -575,8 +636,10 @@ def register_meetups(app, db, User, SellerListing, BuyerListing, BlockedUser,
             # Only the authenticated sender's own shares. Revoke even a pending
             # grant so a delayed confirmation or stale tab cannot bring it back.
             rows = [r for r in current() if r.state() == "accepted" and not r.flagged]
+            if venmo():
+                venmo().change(g.me.id, "", venmo().read(g.me.id)["revision"])
             for row in rows:
-                replies().change(row, g.me, dict(email=False, phone=False))
+                replies().change(row, g.me, dict(email=False, phone=False), hide=True)
             db.session.commit()
             if delivery():
                 for row in rows:

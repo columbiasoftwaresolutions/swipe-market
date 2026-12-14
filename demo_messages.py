@@ -10,6 +10,12 @@ def _when(utc):
     return f"{at:%b} {at.day} at {at.hour % 12 or 12}:{at:%M %p} ET"
 
 
+def needs_receipt(row):
+    """Only staging's paid Venmo flow has a separate seller receipt step."""
+    return row.price > 0 and row.payment == "Venmo" and (
+        not row.contact_choice or row.contact_choice.received_at is None)
+
+
 def _notice(row, owner, now):
     from meetups import EARLY, GRACE, REPORT_WINDOW
 
@@ -53,8 +59,18 @@ def _notice(row, owner, now):
         return ("One confirmation left" if other_confirmed else "Meetup accepted",
                 "Free swipe. Confirm only if you got in." if buyer else "Free swipe. Confirm only if they got in.")
     if arrived and other_arrived:
+        if needs_receipt(row):
+            action = ("Check the recipient with the seller's QR code in person. Tag as a purchase for personal profiles or stop. Match the note to the meetup number. "
+                      "Wait for the seller to check. Never pay twice." if buyer else
+                      "Before swiping, check your own Venmo activity for the right payer and amount. Match a new payment to this meetup number. "
+                      "A screenshot, request or pending payment is not a receipt.")
+            return "Both checked in", f"{terms} {action}"
         action = "Confirm only if you got in and paid." if buyer else "Confirm only if they got in and you received payment."
-        return "One confirmation left" if other_confirmed else "Both checked in", f"{terms} {action}"
+        title = "Both checked in"
+        if row.payment == "Venmo":
+            title = "Seller reported payment"
+            action = "Self-reported only. Do not pay again. " + action
+        return "One confirmation left" if other_confirmed else title, f"{terms} {action}"
     if arrived:
         return "You checked in", f"{terms} Waiting for the other check-in."
     title = "Your match checked in" if other_arrived else "Meetup accepted"

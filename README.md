@@ -39,16 +39,27 @@ gunicorn --workers 1 --threads 1 --bind "0.0.0.0:$PORT" staging:app
 
 Staging uses an empty in-memory database, a separate session cookie and a random session key. Restarting clears all records. Unlisted accounts cannot sign in. Guests cannot see test listings. Analytics, introductions by email and outbound listing alerts are disabled. Staging refuses inherited production database, session or mail secrets. Test sign-in and a contact introduction first. Set `STAGING_MEETUPS=1` or `STAGING_ALERTS=1` to rehearse optional flows. Use synthetic listings. Keep real phone numbers out of profiles.
 
+### Rehearse a Venmo exchange
+
+Use two test accounts. Choose a paid Venmo offer or request, agree on the amount and accept it. In this rehearsal, **no money moves**. No checkout, payment link, bank login, receipt image or balance is collected.
+
+1. The student giving the swipe can save a sample Venmo username for the current and future accepted Venmo meetups. Their buyer sees it only after both students check in. Changing or removing the username revokes existing shares. An old booking cannot silently switch to the new recipient. **Hide contact for this meetup** also hides that match’s phone and email shares. **Remove saved Venmo username** works after the meetup closes.
+2. Check in on both accounts. On the buyer’s account, select **Review Venmo payment** with the listed amount. Confirm the recipient in person. A username is self-reported. Match the note to the meetup number and keep reply codes private. Never assume a second payment is needed when the first is pending.
+3. On the seller’s account, select **Check Venmo receipt**. In a real exchange, the seller would check their own activity for a new incoming payment matching the payer, amount and meetup number before providing entry. A request, pending transfer or screenshot is insufficient. The rehearsal records only the seller’s statement. It cannot validate a payment or guarantee it will not be reversed.
+4. Confirm entry separately on both accounts. Try **Report a problem** instead if entry or payment failed. Reports pause completion. A payment dispute must be taken up with the provider.
+
+A separate reviewer can inspect flagged test exchanges. This is off by default. To rehearse it, set `STAGING_REPORT_REVIEWER` to one approved test account already in `STAGING_TESTERS`. Sign in as that account, finish the profile and choose **Review reports**. The view excludes the reviewer’s own meetups and omits names, contact information, Venmo usernames and reply codes. It displays the two accounts of the exchange and cannot transfer money, verify payment, resolve a case or penalize either student. No notifications go to a reviewer. All records disappear on restart.
+
 ### Test the meetup by text or email
 
-Set `STAGING_MEETUPS=1`. Make a test profile before trying replies. Leave `STAGING_DELIVERY` unset for a private simulation with sample numbers and no sends. Under **My meetups**, open **Try replies by text and email**. Try a proposal as one tester and accept as another. Test prices and payment methods are for planning only. Never exchange money while testing. Staging stores contact choices in a single extra in-memory table. Production needs no new table for this prototype.
+Set `STAGING_MEETUPS=1`. Make a test profile before trying replies. Leave `STAGING_DELIVERY` unset for a private simulation with sample numbers and no sends. Under **My meetups**, open **Try replies by text and email**. Try a proposal as one tester and accept as another. Test prices and payment methods are for planning only. Never exchange money while testing. Staging keeps contact choices, Venmo preferences and the seller’s receipt check in memory only. Production needs no new table for this prototype.
 
 | Goal | What to send |
 | --- | --- |
 | Turn on one channel | Send `START` and then `YES` with the new code. Repeat separately for the other channel. |
 | Check a meetup | Send `STATUS`. If several meetups are open, use the numbered meetup and its current `STATUS` command. `STATUS 2` opens the next page. |
 | Reply to a request | Use `ACCEPT` or `PASS` with its code. Use `LEAVE` to withdraw or cancel while allowed. `CANCEL` is an opt-out word. |
-| Meet at the door | Both students send `HERE` with their own codes for paid swipes. Each then uses `DONE` and sends the new `CONFIRM` command after the exchange. Free swipes also need both confirmations. |
+| Meet at the door | Both students send `HERE` with their own codes for paid swipes. For Venmo, the seller first sends `RECEIVED` with the code and confirms the receipt prompt with a fresh `CONFIRM` code. After entry, both use `DONE` and their own new `CONFIRM` commands. Free swipes also need both confirmations. |
 | Report a problem | Use `PROBLEM` with the code for a paid exchange, or `NOSHOW` from the scheduled time. Reports are available up to 24 hours after the appointment. |
 | Coordinate directly | After acceptance, use `SHARE EMAIL` or `SHARE PHONE` with the code and then confirm. Only the chosen detail goes to this match. The phone must come from the verified test directory. |
 | Withdraw sharing | Use `HIDE` with the meetup code, or `HIDE ALL` without a code to hide your details on all current meetups. Previously seen, delivered or in-flight details cannot be recalled. |

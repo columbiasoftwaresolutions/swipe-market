@@ -82,6 +82,7 @@ _GLOBAL_ACTIONS = {
 _MEETUP_ACTIONS = {
     "ACCEPT": "Accept meetup", "PASS": "Pass on request", "LEAVE": "Cancel meetup",
     "HERE": "Check in", "DONE": "Review swipe completion", "CONFIRM": "Confirm",
+    "RECEIVED": "Check Venmo receipt",
     "YES": "Turn on email updates", "PROBLEM": "Report a problem", "NOSHOW": "Report a no-show",
     "SHARE EMAIL": "Review sharing my email", "SHARE PHONE": "Review sharing my phone",
     "HIDE": "Stop sharing with this match",
@@ -106,6 +107,8 @@ def _action_label(command, text, index):
     if verb == "LEAVE" and "Request sent." in text:
         return "Withdraw request"
     if verb == "CONFIRM":
+        if "Check your own Venmo activity" in text:
+            return "Confirm receipt"
         if "Share your " in text:
             return "Confirm sharing"
         if "Confirm only if " in text:

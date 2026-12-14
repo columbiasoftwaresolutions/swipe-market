@@ -4,7 +4,7 @@ from datetime import timedelta
 import re
 import secrets
 
-from demo_messages import messages_for
+from demo_messages import messages_for, needs_receipt
 from staging_delivery import Delivery
 
 CHANNELS = ("sms", "email")
@@ -29,12 +29,26 @@ def code():
     return "".join(secrets.choice("ABCDEFGHJKLMNPQRSTUVWXYZ23456789") for _ in range(8))
 
 
+def shared_venmo_revision(row):
+    # A change in another meetup can revoke this share without writing to
+    # this row. No usernames belong in reply codes, challenges or messages.
+    if not row.contact_choice or row.contact_choice.venmo_revision is None:
+        return None
+    from flask import current_app
+    profile = current_app.extensions.get("venmo_profile")
+    if profile is not None:
+        saved = profile.read(profile.seller(row))
+        if saved["username"] and saved["revision"] == row.contact_choice.venmo_revision:
+            return saved["revision"]
+    return None
+
+
 def reply_hint(options, nonce):
     if "ACCEPT" in options:
         return f"Reply ACCEPT {nonce} or PASS {nonce}."
     if options == ["LEAVE"]:
         return f"To withdraw, send LEAVE {nonce}. STOP and CANCEL turn off updates."
-    primary = options[0] in ("HERE", "DONE")
+    primary = options[0] in ("HERE", "RECEIVED", "DONE")
     if primary:
         hint = f"Reply {options[0]} {nonce}. Same code for " + ", ".join(options[1:]) + "."
     else:
@@ -60,6 +74,10 @@ def status_label(row, user, now, actions):
         return "Confirm swipe"
     if "HERE" in actions:
         return "Check in"
+    if "RECEIVED" in actions:
+        return "Check Venmo receipt"
+    if row.both_here and needs_receipt(row):
+        return "Awaiting seller check"
     if (row.owner_completed if owner else row.requester_completed):
         return "You confirmed"
     if (row.owner_arrived if owner else row.requester_arrived):
@@ -88,6 +106,8 @@ def install_contacts(db, Meetup):
         meetup_id = db.Column(db.Integer, db.ForeignKey("swipe_meetup.id"), primary_key=True)
         meetup = db.relationship(Meetup, backref=db.backref("contact_choice", uselist=False))
         revision = db.Column(db.Integer, nullable=False, default=0)
+        venmo_revision = db.Column(db.Integer, nullable=True)
+        received_at = db.Column(db.DateTime, nullable=True)
         owner_email = db.Column(db.Boolean, nullable=False, default=False)
         owner_phone = db.Column(db.Boolean, nullable=False, default=False)
         requester_email = db.Column(db.Boolean, nullable=False, default=False)
@@ -158,7 +178,7 @@ class Replies:
         return dict(contact_email=other.email if consent["email"] else None,
                     contact_phone=self.directory.phone_for(other.email.lower()) if consent["phone"] else None)
 
-    def change(self, row, user, data):
+    def change(self, row, user, data, *, hide=False):
         fields = {k: v for k, v in data.items() if k != "revision"}
         if (set(fields) != {"email", "phone"} or not all(type(v) is bool for v in fields.values())
                 or data["phone"] and not self.directory.phone_for(user.email.lower())):
@@ -174,6 +194,8 @@ class Replies:
         prefix = "owner_" if user.id == row.owner_id else "requester_"
         for key, value in fields.items():
             setattr(record, prefix + key, value)
+        if hide and (user.id == row.owner_id) == (row.listing_type == "seller"):
+            record.venmo_revision = None
         record.revision += 1
         return True
 
@@ -181,6 +203,7 @@ class Replies:
         if row.contact_choice:
             for field in ("owner_email", "owner_phone", "requester_email", "requester_phone"):
                 setattr(row.contact_choice, field, False)
+            row.contact_choice.venmo_revision = None
             row.contact_choice.revision += 1
         for user in (row.owner, row.requester):
             for channel in CHANNELS:
@@ -203,7 +226,9 @@ class Replies:
                 row.owner_completed if owner else row.requester_completed,
                 bool(row.price and row.both_here),
                 row.status == "accepted" and row.at_utc - EARLY <= now <= row.at_utc + GRACE,
-                row.contact_choice.revision if row.contact_choice else 0)
+                row.contact_choice.revision if row.contact_choice else 0,
+                shared_venmo_revision(row),
+                row.contact_choice.received_at if row.contact_choice else None)
 
     def options(self, row, user, now):
         from meetups import EARLY, GRACE, REPORT_WINDOW
@@ -220,10 +245,14 @@ class Replies:
                 return []
             return ["PROBLEM", "NOSHOW"] if now >= row.at_utc else ["PROBLEM"]
         options = []
+        seller = owner == (row.listing_type == "seller")
         arrived = row.owner_arrived if owner else row.requester_arrived
         confirmed = row.owner_completed if owner else row.requester_completed
         if now >= row.at_utc - EARLY and not confirmed:
-            if not row.price or row.both_here:
+            if row.both_here and needs_receipt(row):
+                if seller:
+                    options.append("RECEIVED")
+            elif not row.price or row.both_here:
                 options.append("DONE")
             if not arrived:
                 options.append("HERE")
@@ -238,7 +267,7 @@ class Replies:
             options.append("SHARE EMAIL")
         if not mine["phone"] and mine["phone_available"]:
             options.append("SHARE PHONE")
-        if mine["email"] or mine["phone"]:
+        if mine["email"] or mine["phone"] or (seller and shared_venmo_revision(row) is not None):
             options.append("HIDE")
         return options
 
@@ -345,7 +374,8 @@ class Replies:
             page = int(command.split()[1]) if " " in command else 1
             return self.status(user, channel, now, active(), page)
         if command == "HELP":
-            return answer("Send STATUS for current codes. HERE checks in. DONE asks for confirmation. "
+            return answer("Send STATUS for current codes. HERE checks in. RECEIVED asks the seller to "
+                          "confirm a Venmo receipt. DONE asks for swipe confirmation. "
                           "LEAVE with a code cancels a meetup. STOP or CANCEL turns off updates for this channel. "
                           "PROBLEM or NOSHOW immediately pauses the exchange and saves your report. "
                           "SHARE EMAIL or SHARE PHONE asks to share. HIDE stops sharing for one match. "
@@ -369,8 +399,11 @@ class Replies:
         if action not in self.options(row, user, now):
             return answer(STALE)
         self.menus[slot].pop(row.id, None)
-        if action in ("DONE", "SHARE EMAIL", "SHARE PHONE") and not confirmed:
-            if action == "DONE":
+        if action in ("RECEIVED", "DONE", "SHARE EMAIL", "SHARE PHONE") and not confirmed:
+            if action == "RECEIVED":
+                prompt = (f"Check your own Venmo activity. Did you receive ${row.price:.2f} from this buyer? Match a new payment to this meetup number. "
+                          "Ignore screenshots, requests and pending payments. Test only. Never send money.")
+            elif action == "DONE":
                 buyer = (user.id == row.owner_id) == (row.listing_type == "buyer")
                 prompt = "Confirm only if you got in." if buyer else "Confirm only if you swiped them in."
                 if row.price:
@@ -385,23 +418,26 @@ class Replies:
         payload = {}
         if action == "ACCEPT":
             verb = "accept"
-        elif action.startswith("SHARE ") or action == "HIDE":
+        elif action.startswith("SHARE "):
             mine = self.choices(row, user)
             payload = dict(revision=mine["revision"],
-                           email=action == "SHARE EMAIL" or (action != "HIDE" and mine["email"]),
-                           phone=action == "SHARE PHONE" or (action != "HIDE" and mine["phone"]))
+                           email=action == "SHARE EMAIL" or mine["email"],
+                           phone=action == "SHARE PHONE" or mine["phone"])
             verb = "share"
         elif action in ("PROBLEM", "NOSHOW"):
             verb = "report"
             payload = dict(reason="no_show" if action == "NOSHOW" else "no_exchange")
         else:
-            verb = {"PASS": "pass", "LEAVE": "cancel", "HERE": "arrive", "DONE": "complete"}[action]
+            verb = {"PASS": "pass", "LEAVE": "cancel", "HERE": "arrive", "HIDE": "hide",
+                    "RECEIVED": "received", "DONE": "complete"}[action]
         result = perform(row.id, verb, payload)
         if isinstance(result, tuple) or not result.get_json().get("success"):
             return answer("No change saved. Send STATUS for the current options.")
         result = self.status(user, channel, now, [row])
         if action == "HIDE":
             return acknowledge(result, "Sharing stopped for this meetup. Previous copies may remain.")
+        if action == "RECEIVED":
+            return acknowledge(result, "You reported receiving payment. Both students still need to confirm the swipe.")
         if action.startswith("SHARE "):
             detail = "email" if action == "SHARE EMAIL" else "phone number"
             return acknowledge(result, f"You shared your {detail} for this meetup.")
