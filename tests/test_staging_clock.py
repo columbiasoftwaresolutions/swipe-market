@@ -14,6 +14,29 @@ AT = datetime(2035, 1, 2, 17)
 
 
 class ClockTests(unittest.TestCase):
+    def test_reminder_worker_observes_original_cutoff_including_queue_time(self):
+        from types import SimpleNamespace
+        from staging_delivery import Delivery
+        user = SimpleNamespace(email=FIRST, id=1)
+        row = SimpleNamespace(id=2, status="accepted", price=7, at_utc=AT + timedelta(minutes=15),
+                              flagged=False, owner_completed=False, requester_completed=False)
+        for kind, start, minutes in (("opening", AT, 5), ("deadline", AT + timedelta(minutes=46), 60)):
+            for offset in (0, 1):
+                with self.subTest(kind=kind, offset=offset):
+                    worker, transport = Mock(), Mock()
+                    transport.available.return_value = {"sms_available": True, "email_available": False}
+                    service = Delivery(transport, worker)
+                    service.subscriptions[FIRST] = {"sms": AT - timedelta(hours=1)}
+                    queued = start + timedelta(minutes=minutes - 1)
+                    notice = dict(id="2-update", subject="Test", email="Test", sms="Test")
+                    with patch("staging_delivery.messages_for", return_value=[notice]):
+                        service.send(row, user, queued, **{kind: start})
+                    worker.submit.assert_called_once()
+                    dispatch, *args = worker.submit.call_args.args
+                    with patch("meetups.utc_minute", return_value=queued + timedelta(minutes=offset)):
+                        dispatch(*args)
+                    self.assertEqual(transport.send.call_count, 1 - offset)
+
     def test_deadlines_in_clean_staging_process(self):
         env = dict(PATH=os.environ["PATH"], PYTHONPATH=str(ROOT / "tests"),
                    STAGING_TESTERS=f"{FIRST},{SECOND}", STAGING_GOOGLE_CLIENT_ID="fixture",

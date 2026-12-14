@@ -178,6 +178,56 @@ def exercise():
                     self.ok(self.act(seller, key, "complete"))
                     self.assertNotIn("venmo", self.meeting(key))
 
+        def test_block_after_receipt_hides_identity_and_preserves_private_reporting(self):
+            key = self.reserve(kind="buyer")
+            self.ok(self.share_name(key, BOB, "Mock-Seller"))
+            self.ok(self.act(BOB, key, "share", email=True, phone=False, revision=1))
+            for actor in (BOB, ALICE):
+                self.ok(self.act(actor, key, "arrive"))
+            self.assertEqual(self.meeting(key, ALICE)["contact_email"], BOB)
+            self.ok(self.act(BOB, key, "received"))
+            self.ok(self.act(BOB, key, "complete"))
+            self.ok(self.act(BOB, key, "block"))
+            for actor in (ALICE, BOB):
+                hidden = self.meeting(key, actor)
+                self.assertTrue(hidden["report_only"])
+                self.assertNotIn("venmo", hidden)
+                self.assertIsNone(hidden["contact_email"])
+                self.assertFalse(self.inbox(actor)["messages"])
+                for verb in ("complete", "cancel", "review", "received"):
+                    self.denied(self.act(actor, key, verb))
+            self.assertNotIn("Mock-Seller", str(self.inbox(ALICE)))
+            self.denied(self.act(OTHER, key, "report", reason="no_swipe"))
+            self.ok(self.act(ALICE, key, "report", reason="no_swipe"))
+            self.assertNotIn("no_swipe", str(self.inbox(BOB)))
+            self.assertFalse(BuyerListing.query.one().is_active)
+
+        def test_failed_final_confirmation_retries_once_then_stays_final(self):
+            key = self.reserve()
+            self.ok(self.share_name(key))
+            for actor in (ALICE, BOB):
+                self.ok(self.act(actor, key, "arrive"))
+            self.ok(self.act(ALICE, key, "received"))
+            self.ok(self.act(ALICE, key, "complete"))
+            with patch.object(db.session, "commit", side_effect=SQLAlchemyError("failed confirmation")):
+                failed = self.act(BOB, key, "complete")
+            self.assertEqual(failed.status_code, 503)
+            current = self.meeting(key)
+            self.assertTrue(current["other_completed"])
+            self.assertFalse(current["completed"])
+            self.assertEqual(current["venmo"], {"received": True})
+            self.assertNotIn("Test_Seller-1", str(self.inbox(BOB)))
+            self.ok(self.act(BOB, key, "complete"))
+            for actor in (ALICE, BOB):
+                for verb in ("complete", "cancel", "arrive", "review", "received", "block"):
+                    self.denied(self.act(actor, key, verb))
+                self.denied(self.act(actor, key, "report", reason="no_exchange"))
+                finished = self.meeting(key, actor)
+                self.assertEqual(finished["status"], "completed")
+                self.assertNotIn("venmo", finished)
+                self.assertIsNone(finished["contact_email"])
+            self.assertFalse(SellerListing.query.one().is_active)
+
         def test_venmo_revision_never_retargets_an_old_match(self):
             key = self.reserve()
             for raw in ("bad", "1" * 31, "@@double", "user.name", "@", "https://example.invalid/", 5,

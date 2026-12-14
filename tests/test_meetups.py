@@ -440,6 +440,49 @@ class MeetupTests(unittest.TestCase):
         self.assertFalse(self.listing().is_active)
         self.assertEqual(self.create(CAROL).status_code, 409)
 
+    def test_inline_block_rechecks_arrival_under_lock(self):
+        key = self.reserve()
+        cached = db.session.get(Meetup, key)
+        # Model another transaction checking in while the inline block is
+        # waiting for the listing. The block's identity map still has old data.
+        Meetup.query.filter_by(id=key).update({"owner_arrived": True}, synchronize_session=False)
+        self.assertFalse(cached.owner_arrived)
+        self.assertEqual(self.action(BOB, key, "block").status_code, 200)
+        self.assertFalse(self.listing().is_active)
+        self.assertTrue(self.inbox(ALICE)[0]["report_only"])
+        self.assertEqual(self.report(ALICE, key, "no_exchange").status_code, 200)
+
+    def test_profile_block_at_appointment_preserves_no_show_without_check_in(self):
+        key = self.reserve()
+        self.now.return_value = NOON + timedelta(minutes=10)
+        response = self.client(ALICE).post("/api/block_user", json={"blocked_uni": "bob"}, base_url=BASE)
+        self.assertEqual(response.status_code, 200)
+        self.assertFalse(self.listing().is_active)
+        self.assertTrue(self.inbox(BOB)[0]["report_only"])
+        for verb in ("cancel", "arrive", "complete"):
+            self.assertEqual(self.action(BOB, key, verb).status_code, 409)
+        self.assertEqual(self.report(BOB, key, "no_show").status_code, 200)
+
+    def test_block_after_expiry_keeps_original_no_show_deadline(self):
+        key = self.reserve()
+        at = NOON + timedelta(minutes=10)
+        self.now.return_value = at + timedelta(minutes=31)
+        self.mail.reset_mock()
+        self.assertEqual(self.action(ALICE, key, "block").status_code, 200)
+        self.assertFalse(self.listing().is_active)
+        self.now.return_value = at + timedelta(hours=24)
+        data, = self.inbox(BOB)
+        self.assertEqual(data["status"], "expired")
+        self.assertTrue(data["can_report_no_show"])
+        self.assertTrue(data["report_only"])
+        self.assertIsNone(data["contact_email"])
+        self.assertEqual(self.report(BOB, key, "no_show").status_code, 200)
+        self.assertIsNone(self.inbox(ALICE)[0]["my_issue"])
+        self.now.return_value += timedelta(minutes=1)
+        self.assertEqual(self.inbox(ALICE), [])
+        self.assertEqual(self.report(ALICE, key, "no_show").status_code, 409)
+        self.mail.assert_not_called()
+
     def test_no_show_only_from_appointment_until_24_hours_after_it(self):
         key = self.reserve()
         self.mail.reset_mock()

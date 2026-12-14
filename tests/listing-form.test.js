@@ -25,7 +25,7 @@ class Control {
 
 function fixture(editing = false, amount = '8.50', {
   search = '', postback = false, freeOnly = false, now = '2027-01-01T01:04:00Z',
-  day = '2026-12-31', start = '11:00', end = '13:00',
+  day = '2026-12-31', today = '2026-12-31', start = '11:00', end = '13:00',
 } = {}) {
   const nodes = {};
   const get = id => freeOnly && ['free-swipe', 'free-option', 'payment-method-group', 'payment-terms',
@@ -40,7 +40,7 @@ function fixture(editing = false, amount = '8.50', {
   const form = get('listingForm');
   form.dataset = { editing: String(editing), postback: String(postback) };
   form.elements = {
-    date: Object.assign(new Control(day), {min: '2026-12-31'}),
+    date: Object.assign(new Control(day), {min: today}),
     price: new Control(amount), start_time: new Control(start), end_time: new Control(end),
     listing_type: new Control('seller'), weeks: editing ? undefined : new Control('1'),
   };
@@ -118,6 +118,24 @@ test('New York midnight keeps the last valid minute and rolls over when no time 
   }
 });
 
+test('now keeps the valid server default during either copy of the repeated New York hour', () => {
+  for (const now of ['2026-11-01T05:30:00Z', '2026-11-01T06:30:00Z']) {
+    const fields = fixture(false, '', {search:'?date=now', now, day:'2026-11-01', today:'2026-11-01',
+      start:'02:00', end:'03:00'}).form.elements;
+    assert.equal(fields.start_time.value, '02:00');
+    assert.equal(fields.end_time.value, '03:00');
+  }
+});
+
+test('the last repeat stays within the supported four-digit calendar year', () => {
+  const {form} = fixture();
+  for (const weeks of [4, 3, 2, 1]) {
+    form.elements.weeks.value = String(weeks);
+    form.fire('change');
+    assert.equal(form.elements.date.max, '9999-12-' + (31 - 7 * (weeks - 1)));
+  }
+});
+
 test('only new listings take defaults and unsupported options do not get selected', () => {
   const search = '?type=buyer&hall=Ferris&date=tomorrow&payment=Free';
   for (const editing of [true, false]) {
@@ -167,6 +185,28 @@ test('free listing switched to paid requires a method, and manual zero resets it
   form.elements.price.fire('input');
   assert(get('free-swipe').checked);
   assert.equal(methods[0].message, '');
+});
+
+test('malformed prices stay editable and never become accidental donations', () => {
+  const {get, form, toggle} = fixture();
+  const price = form.elements.price;
+  for (const value of ['1e2', '1.000', '1e-999', '-0', '0000000000001', '-1', '.125']) {
+    price.value = value;
+    price.fire('input');
+    price.fire('blur');
+    assert(price.message, value);
+    assert(!get('free-swipe').checked && !get('amount-field').hidden, value);
+  }
+  toggle(get('free-swipe'));
+  assert.equal(price.message, '');
+  toggle(get('free-swipe'));
+  assert(price.message);
+  for (const value of ['.50', '0.5', '999999999999.99', '0.00']) {
+    price.value = value;
+    price.fire('input');
+    assert.equal(price.message, '', value);
+  }
+  assert(get('free-swipe').checked);
 });
 
 test('changing roles, weeks and time windows updates the form', () => {

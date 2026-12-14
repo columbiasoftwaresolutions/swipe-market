@@ -62,7 +62,7 @@ async function fixture(sandbox = false) {
     submit: () => form.submit({preventDefault() {}}),
     find: label => get('#mu-active').find(label)};
   class Clock extends Intl.DateTimeFormat {
-    formatToParts() { return super.formatToParts(new Date(state.time)); }
+    formatToParts(instant = new Date(state.time)) { return super.formatToParts(instant); }
   }
   const window = {};
   runInNewContext(script, {
@@ -670,6 +670,40 @@ test('free swipe, single minute remaining, server rejection and local expiry', a
   assert.equal(ui.fields.time.value, '13:00');
 });
 
+for (const [instant, skipped, expected] of [
+  ['2030-03-10T06:59Z', '02:10', '03:00'],
+  ['2030-11-03T04:59Z', '01:10', '02:00']
+]) {
+  test('proposal skips the missing or repeated New York hour on ' + instant, async () => {
+    const ui = await fixture(true);
+    ui.time = instant;
+    Object.assign(ui.card, {date: instant.slice(0, 10), start: '00:00', end: '04:00'});
+    ui.open();
+    assert.equal(ui.fields.time.value, expected);
+    ui.fields.time.value = skipped;
+    ui.submit();
+    assert(!ui.writes.length && ui.dialog.open);
+    assert.match(ui.get('#mu-error').textContent, /clock change/);
+    ui.fields.time.value = expected;
+    ui.submit();
+    await flush();
+    assert.equal(ui.writes[0].body.time, expected);
+  });
+}
+
+test('a listing that ends at a clock change only offers the remaining valid minutes', async () => {
+  const ui = await fixture();
+  ui.time = '2030-03-10T06:59Z';
+  Object.assign(ui.card, {date: '2030-03-10', start: '00:00', end: '03:00'});
+  ui.open();
+  assert.equal(ui.fields.time.max, '01:59');
+  assert.equal(ui.fields.time.value, '01:59');
+  ui.time = '2030-03-10T07:00Z';
+  ui.submit();
+  assert(!ui.writes.length && ui.dialog.open);
+  assert.match(ui.get('#mu-error').textContent, /passed/);
+});
+
 test('a stale read cannot undo acceptance, and cancellation removes the contact', async () => {
   const ui = await fixture();
   const pending = {id: 77, listing_id: 31, listing_type: 'seller', date: ui.card.date,
@@ -1146,4 +1180,82 @@ test('Venmo rehearsal is absent from production, cash, free, malformed and close
       if (sandbox && 'venmo' in change) assert(!ui.find('Mark complete'));
     }
   }
+});
+
+test('accept closes competing requests immediately, including during a slow or failed refresh', async () => {
+  const ui = await fixture(true);
+  const request = demoMeeting({status: 'pending', can_report: false, is_owner: true});
+  ui.meetups = [request, {...request, id: 89}, {...request, id: 90, listing_type: 'buyer'}];
+  ui.messages = [{subject: 'Request 89', sms: 'Another request', commands: {sms: ['ACCEPT 89']}}];
+  ui.delivery = {...sampleDelivery, sms: true};
+  await ui.poll();
+  assert(ui.get('#mu-messages').find('ACCEPT 89'));
+  let release;
+  ui.waitRead = new Promise(resolve => { release = resolve; });
+  ui.result = {...request, status: 'accepted'};
+  const accept = ui.find('Accept');
+  const first = accept.onclick();
+  accept.onclick();
+  await first;
+  assert.equal(ui.writes.length, 1);
+  assert.deepEqual(ui.get('#mu-active').children.map(row => row.id), ['mu-meetup-88', 'mu-meetup-90']);
+  assert(!ui.get('#mu-messages').find('ACCEPT 89'));
+  ui.offline = true;
+  release();
+  await flush();
+  assert.match(ui.get('#mu-status').textContent, /Meetup accepted.*Refresh meetups/);
+  assert(!ui.find('Accept'));
+  ui.offline = false;
+  ui.messages = [];
+  await ui.get('#mu-refresh').onclick();
+  assert(ui.find('I’m here'));
+});
+
+test('a lost inbox refresh hides contacts and old commands until a successful read', async () => {
+  for (const mode of ['poll', 'reply', 'report']) {
+    const ui = await fixture(true);
+    const email = 'test@example.org';
+    ui.delivery = {...sampleDelivery, sms: true};
+    ui.meetups = [demoMeeting({sharing: sharingOff, contact_email: email})];
+    ui.messages = [{subject: 'Match', sms: email, commands: {sms: ['HIDE ALL']}}];
+    await ui.poll();
+    assert(ui.find(email) && ui.get('#mu-messages').find(email));
+    ui.offline = true;
+    if (mode === 'reply') {
+      await ui.get('#mu-messages').find('HIDE ALL').onclick();
+    } else if (mode === 'report') {
+      ui.find('Report a problem').onclick();
+      const reason = ui.find('Reason for reporting');
+      reason.value = 'advance_payment';
+      reason.onchange();
+      ui.result = demoMeeting({flagged: true, my_issue: reason.value, can_report: false});
+      await ui.find('Save report').onclick();
+      await flush();
+      assert.match(ui.get('#mu-status').textContent, /Report saved/);
+    } else await ui.poll();
+    assert(!ui.find(email) && !ui.get('#mu-messages').find(email), mode);
+    assert(!ui.find('Share email') && !ui.get('#mu-messages').find('HIDE ALL'), mode);
+    assert.match(ui.get('#mu-status').textContent, /Refresh meetups/);
+    ui.offline = false;
+    ui.messages = [];
+    ui.meetups = [demoMeeting({sharing: sharingOff})];
+    await ui.poll();
+    assert(ui.find('Share email') && !ui.find(email));
+  }
+});
+
+test('Escape closes the payment review and returns focus without recording payment', async () => {
+  const ui = await fixture(true);
+  ui.meetups = [ui.result = venmoMeeting()];
+  await ui.poll();
+  const trigger = ui.find(reviewLabel);
+  await trigger.onclick();
+  await flush();
+  const review = ui.find('Venmo payment review');
+  review.onkeydown({key: 'Tab'});
+  assert(ui.find('Close review'));
+  review.onkeydown({key: 'Escape'});
+  assert(!ui.find('Close review') && !ui.find('@Mock-seller_01'));
+  assert(trigger.focused && !trigger.hidden);
+  assert.deepEqual(ui.writes, [{url: '/api/meetups/88/review', body: {}}]);
 });

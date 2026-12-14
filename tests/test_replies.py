@@ -164,6 +164,23 @@ def exercise():
             self.assertTrue(state["email"])
             self.assertFalse(state["sms"])
 
+        def test_phone_added_period_opts_out_without_relaxing_other_commands(self):
+            self.enable(self.owner)
+            key = self.propose()
+            accept = self.command(self.owner, key, "ACCEPT")
+            self.reply(self.owner, accept + ".")
+            self.reply(self.owner, "STOP. START")
+            self.assertTrue(self.inbox(self.owner)["delivery"]["sms"])
+            self.assertEqual(self.meeting(self.owner, key)["status"], "pending")
+            self.reply(self.owner, " Stop. ")
+            state = self.inbox(self.owner)["delivery"]
+            self.assertFalse(state["sms"])
+            self.assertTrue(state["email"])
+            self.reply(self.owner, "unsubscribe.", "email")
+            self.assertFalse(self.inbox(self.owner)["delivery"]["email"])
+            self.reply(self.owner, accept)
+            self.assertEqual(self.meeting(self.owner, key)["status"], "pending")
+
         def test_start_expiry_and_stop_during_challenge(self):
             yes = self.challenge(self.reply(self.owner, "START"), "YES")
             self.now.return_value += timedelta(minutes=6)
@@ -429,7 +446,9 @@ def exercise():
             self.assertNotIn("username", self.meeting(self.guest, key)["venmo"])
             self.assertFalse(self.meeting(self.owner, key)["venmo"]["sharing"])
             self.assertTrue(self.meeting(self.owner, second)["venmo"]["sharing"])
-            self.assertNotIn(username, str(self.reply(self.owner, "HIDE ALL", "email")))
+            hidden = self.reply(self.owner, "HIDE ALL", "email")
+            self.assertNotIn(username, str(hidden))
+            self.assertIn("Saved Venmo username removed", hidden["reply"])
             self.assertFalse(self.meeting(self.owner, second)["venmo"]["sharing"])
             self.assertIsNone(self.inbox(self.owner)["venmo_profile"]["username"])
 
@@ -895,8 +914,10 @@ def callbacks():
             grant = dict(email=True, phone=False, revision=read()["meetups"][0]["sharing"]["revision"])
             assert browser.post(share, base_url=BASE, json=grant).status_code == 200
             assert buyer in latest(seller, "sms")
-            hook("email", "STOP")
+            before_stop = send.call_count
+            hook("email", "Stop.")
             assert not read()["delivery"]["email"]
+            assert send.call_count == before_stop
             after_stop = send.call_count
             hook("email", "HIDE ALL")
             assert not read()["meetups"][0]["sharing"]["email"]

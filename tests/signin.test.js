@@ -22,7 +22,7 @@ function control() {
 }
 
 async function fixture({post = false, known = false, auth = profile, code = 200, tab = new Map(),
-                        ready = true, hidden = false} = {}) {
+                        ready = true, hidden = false, statusRequest, deleteResults = []} = {}) {
   const ids = new Map();
   const get = id => {
     if (id === 'myForm' || (post ? id === 'market-feed' : id === 'listingForm')) return null;
@@ -47,14 +47,17 @@ async function fixture({post = false, known = false, auth = profile, code = 200,
   const ui = {window: control(), document, get, row, tab, calls, reloads: 0, reviews: []};
   ui.window.proposeMeetup = button => ui.reviews.push(button);
   runInNewContext(source, {
-    window: ui.window, document, setInterval() {},
+    window: ui.window, document, setInterval() {}, URLSearchParams, confirm: () => true,
     localStorage: {removeItem() {}},
     sessionStorage: {
       setItem: (k, v) => tab.set(k, v), getItem: k => tab.get(k) ?? null, removeItem: k => tab.delete(k),
     },
     location: {reload() { ui.reloads++; }},
     async fetch(url, options) {
-      calls.push([url, options.body && JSON.parse(options.body)]);
+      calls.push([url, options.body instanceof URLSearchParams ?
+        Object.fromEntries(options.body) : options.body && JSON.parse(options.body)]);
+      if (url === '/delete_listing/12') return {ok:deleteResults.shift()};
+      if (url === '/api/auth/status' && statusRequest) return statusRequest;
       if (url === '/api/auth/status') return {ok:true, json:async () => known ? profile : {authenticated:false}};
       if (url === '/api/auth/google') return {ok:code === 200, status:code, json:async () => ({...auth})};
       if (url === '/api/save_user') return {ok:true, json:async () => ({success:true, name:'Lee'})};
@@ -105,6 +108,51 @@ test('post resumes without reloading or auto-submitting a draft', async () => {
   assert(ui.get('post-listing-submit').focused);
   assert(ui.window.requireSignIn());
   assert.deepEqual(ui.calls.map(([url]) => url), ['/api/auth/status', '/api/auth/google']);
+});
+
+test('a slow account check returns an already signed-in student to their draft', async () => {
+  let resolveStatus;
+  const statusRequest = new Promise(resolve => { resolveStatus = resolve; });
+  const ui = await fixture({post:true, statusRequest});
+  assert.equal(ui.window.requireSignIn(), false);
+  resolveStatus({ok:true, json:async () => profile});
+  await tick();
+  assert.match(ui.get('account-notice').textContent, /Review your listing/);
+  assert(ui.get('post-listing-submit').focused);
+  assert.equal(ui.reloads, 0);
+});
+
+test('a stale account failure cannot overwrite successful sign-in or duplicate callbacks', async () => {
+  let rejectStatus;
+  const statusRequest = new Promise((resolve, reject) => { rejectStatus = reject; });
+  const ui = await fixture({post:true, statusRequest});
+  const signIn = () => ui.window.handleCredentialResponse({credential:'fixture'});
+  await Promise.all([signIn(), signIn()]);
+  rejectStatus(new Error('Offline'));
+  await tick();
+  assert.match(ui.get('account-notice').textContent, /Review your listing/);
+  assert.equal(ui.calls.filter(([url]) => url === '/api/auth/google').length, 1);
+});
+
+test('repeated profile saves create one request and resume once', async () => {
+  const ui = await fixture({auth:{...profile, has_profile:false}});
+  await ui.window.handleCredentialResponse({credential:'fixture'});
+  const save = () => ui.get('welcome-form').handlers.submit({preventDefault() {}});
+  await Promise.all([save(), save()]);
+  assert.equal(ui.calls.filter(([url]) => url === '/api/save_user').length, 1);
+  assert.equal(ui.reloads, 1);
+});
+
+test('a failed removal allows retry and simultaneous taps remove a listing once', async () => {
+  const ui = await fixture({known:true, deleteResults:[false, true]});
+  const remove = () => ui.window.deleteListing(12, 'seller');
+  await Promise.all([remove(), remove()]);
+  assert.match(ui.get('account-notice').textContent, /Could not remove/);
+  assert.equal(ui.reloads, 0);
+  await remove();
+  assert.equal(ui.reloads, 1);
+  assert.equal(ui.calls.filter(([url]) => url === '/delete_listing/12').length, 2);
+  assert.deepEqual(ui.calls.at(-1)[1], {listing_type:'seller'});
 });
 
 test('a private site explains the invitation requirement, other errors use safe text', async () => {

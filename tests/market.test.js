@@ -219,6 +219,42 @@ test('keyboard switching prioritizes highest buyer offer and respects reservatio
   assert.equal(page.ids()[0], 2);
 });
 
+test('an alert link updates when its post expires or is reserved, until the next search', () => {
+  const page = fixture({hash: '#listing-seller-2'});
+  assert.equal(page.el('market-unavailable').hidden, true);
+  page.el('listing-seller-2').dataset.reserved = 'true';
+  page.document['meetups:change']();
+  assert.equal(page.el('market-unavailable').hidden, false);
+  page.tabs[1].click();
+  assert.equal(page.el('market-unavailable').hidden, true);
+  const expired = fixture({hash: '#listing-seller-2'});
+  expired.advance('2027-01-01T01:00:00Z');
+  assert.equal(expired.el('market-unavailable').hidden, false);
+  const filtered = fixture({hash: '#listing-seller-2'});
+  filtered.select('payment', 'Free');
+  assert.equal(filtered.el('market-unavailable').hidden, true);
+});
+
+test('keyboard focus survives reordering and returns to results when its own card disappears', () => {
+  const page = fixture();
+  const card = page.el('listing-seller-3');
+  const action = card.querySelector('.contact-button');
+  action.closest = () => card;
+  page.document.activeElement = action;
+  const list = page.el('market-list');
+  const insert = list.insertBefore;
+  list.insertBefore = (node, before) => {
+    if (node === card) page.document.activeElement = null;
+    insert(node, before);
+  };
+  page.el('listing-seller-2').dataset.reserved = 'true';
+  page.document['meetups:change']();
+  assert.equal(action.focused, true);
+  page.document.activeElement = action;
+  page.advance('2027-01-01T01:00:00Z');
+  assert.equal(page.el('market-results').focused, true);
+});
+
 test('filter storage is opt-in, can be cleared and cannot hide direct alert links', () => {
   const page = fixture({stored: 'invalid JSON'});
   page.select('payment', 'Free');
