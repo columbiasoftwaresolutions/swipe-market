@@ -41,6 +41,9 @@
             <button type="button" id="profile-icon" aria-label="Profile" aria-expanded="false" aria-controls="profile-dropdown">Me</button>
             <div id="profile-dropdown" class="profile-dropdown">
               <a href="/profile" class="dropdown-item">Profile</a>
+              {% if test_meetups and current_user_email and current_user_email|lower == config.get('STAGING_REPORT_REVIEWER') %}
+                <a href="/staging/reports" class="dropdown-item">Review reports</a>
+              {% endif %}
               <button type="button" onclick="handleSignOut()">Sign out</button>
             </div>
           </div>
@@ -215,6 +218,7 @@
         {% if test_meetups %}
           <li>Propose a hall and time. For a paid swipe, choose a payment method to test. Wait for the other student to accept.</li>
           <li>Compare your meetup number at the entrance. Keep reply codes private. For a paid swipe, both students check in together. Check-in is optional for free swipes.</li>
+          <li>Testing Venmo? The buyer reviews the amount. The seller selects <strong>Check Venmo receipt</strong> to simulate matching the buyer, amount and meetup number in their own activity. No money moves.</li>
           <li>After the swipe, both students choose <strong>Mark complete</strong> and <strong>Confirm swipe</strong>. For a missed or unfinished paid swipe, use <strong>Report a problem</strong>.</li>
           <li>Updates are optional. {% if config.STAGING_DELIVERY %}Choose text or email updates in <strong>My meetups</strong>.{% else %}To test replies, open <strong>Try replies by text and email</strong> in My meetups, choose a channel, then try START and YES with your code.{% endif %} Sharing your contact details is a separate choice for each match.</li>
         {% elif config.STAGING %}

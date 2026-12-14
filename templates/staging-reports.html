@@ -1,0 +1,45 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width,initial-scale=1">
+    <title>Reported exchanges | Swipe Market rehearsal</title>
+    <link rel="stylesheet" href="{{ url_for('static', filename='market.css') }}">
+    <link rel="stylesheet" href="{{ url_for('static', filename='meetups.css') }}">
+  </head>
+  <body>
+    <main class="market-main">
+      <a href="/">Back to Swipe Market</a>
+      <h1>Reported exchanges</h1>
+      <p>Private rehearsal · Read only</p>
+      <p>Each account describes one student’s experience. A check-in, a screenshot or a confirmation
+        cannot establish that money changed hands or that someone entered the dining hall.</p>
+      <p>Keep disputed exchanges paused. If a student reports a missing payment, have them check
+        their own transaction history and use the payment provider’s dispute process.
+        Never ask for login codes, bank statements or account access.</p>
+      {% for case in cases %}
+        <article class="meetup" aria-labelledby="case-{{ case.id }}">
+          <h2 id="case-{{ case.id }}">Meetup #{{ case.id }} · {{ case.amount }} via {{ case.method }}</h2>
+          <p>Scheduled for {{ case.time }}</p>
+          <ul>
+            {% for side in case.sides %}
+              <li>
+                <div>
+                  <strong>{{ side.role }} · {{ side.issue or "No report" }}</strong>
+                  <p>{{ "Checked in" if side.arrived else "No check-in" }} ·
+                    {{ "Confirmed completion" if side.confirmed else "No completion confirmation" }}</p>
+                </div>
+              </li>
+            {% endfor %}
+          </ul>
+          {% if case.method == "Venmo" %}
+            <p class="mu-warning">{{ "Seller reported receiving payment." if case.received else "Seller did not confirm receipt." }}
+              Venmo has not verified this payment for Swipe Market.</p>
+          {% endif %}
+        </article>
+      {% else %}
+        <p>No reports available for you to review.</p>
+      {% endfor %}
+    </main>
+  </body>
+</html>
