@@ -4,6 +4,9 @@ from datetime import timedelta
 
 from demo_messages import messages_for
 
+OPENING_WINDOW = timedelta(minutes=5)
+DEADLINE_WINDOW = timedelta(hours=1)
+
 
 class Delivery:
     # Keep test spend bounded even if someone repeatedly proposes and cancels.
@@ -48,7 +51,7 @@ class Delivery:
         if not channels or not self.preferences(address):
             return
         if deadline is not None:
-            if not deadline <= now < deadline + timedelta(hours=1) or row.status != "accepted" or not row.price:
+            if not deadline <= now < deadline + DEADLINE_WINDOW or row.status != "accepted" or not row.price:
                 return
             if row.flagged or (row.owner_completed and row.requester_completed):
                 return
@@ -73,7 +76,7 @@ class Delivery:
         if row.id not in self.openings or now < opening:
             return
         self.openings.discard(row.id)
-        if (now >= opening + timedelta(minutes=5) or row.status != "accepted"
+        if (now >= opening + OPENING_WINDOW or row.status != "accepted"
                 or not row.price or row.flagged or row.owner_arrived or row.requester_arrived):
             return
         for user in (row.owner, row.requester):
@@ -87,19 +90,27 @@ class Delivery:
             self.openings.add(row.id)
         else:
             self.openings.discard(row.id)
+        # A late clock tick and a busy worker share the same reminder window.
+        cutoff = None
+        if opening is not None:
+            cutoff = opening + OPENING_WINDOW
+        elif deadline is not None:
+            cutoff = deadline + DEADLINE_WINDOW
         for key, message in self.pending(row, user, now, deadline, opening):
             address, channel, _ = key
             if (address, channel) == exclude:
                 continue
             # Mark before I/O. A timeout can still mean the provider accepted it.
             self.attempted.add(key)
-            self.queue(row, key, message, now)
+            self.queue(row, key, message, now, cutoff=cutoff)
 
-    def queue(self, row, key, message, now):
+    def queue(self, row, key, message, now, *, cutoff=None):
         from meetups import GRACE
         # Never let a backed-up worker send an expired invitation or reveal a
         # contact after the exchange closes. Keep late deadline notices intact.
         expires = now + timedelta(minutes=5)
+        if cutoff is not None:
+            expires = min(expires, cutoff)
         if row and row.status in ("accepted", "pending"):
             last = row.at_utc + (GRACE if row.status == "accepted" else timedelta())
             if now <= last:

@@ -157,12 +157,16 @@ def register_meetups(app, db, User, SellerListing, BuyerListing, BlockedUser,
             keys = affected.with_entities(cls.listing_type, cls.listing_id).distinct().all()
             for kind, key in sorted(keys):
                 listing = lock_listing(kind, key)
-                for row in affected.filter_by(listing_type=kind, listing_id=key).with_for_update():
+                # The inline route read the meetup before taking either lock.
+                # Refresh it in case a check-in committed while the block waited.
+                rows = affected.filter_by(listing_type=kind, listing_id=key)
+                for row in rows.with_for_update().populate_existing():
                     if replies():
                         replies().revoke(row)
                     if delivery():
                         delivery().cancel_for(row)
-                    row.cancel(listing)
+                    if not row.protected_on_block(utc_minute()):
+                        row.cancel(listing)
 
         def cancel(self, listing):
             # Blocking hides both parties, but must not erase an unresolved report.
@@ -218,8 +222,13 @@ def register_meetups(app, db, User, SellerListing, BuyerListing, BlockedUser,
             return (self.price > 0 and self.status == "accepted" and self.my_issue() is None
                     and self.at_utc >= g.now - REPORT_WINDOW)
 
+        def protected_on_block(self, now):
+            # No-shows are reportable from the appointment, even if neither
+            # person checked in. A block must leave that window intact.
+            return self.status == "accepted" and (self.locked or (self.price > 0 and self.at_utc <= now))
+
         def report_only(self):
-            return (self.locked and self.status == "accepted" and self.at_utc >= g.now - REPORT_WINDOW
+            return (self.protected_on_block(g.now) and self.at_utc >= g.now - REPORT_WINDOW
                     and self.other() is not None and self.other().email.split("@")[0].lower() in (g.blocked or ()))
 
         def serialize(self, report_only=False):

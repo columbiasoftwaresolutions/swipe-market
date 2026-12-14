@@ -335,15 +335,18 @@ class Replies:
             return answer(STALE)
         command = " ".join(text.upper().split())
         choices = {ch: settings[ch] for ch in CHANNELS}
-        if command in ("STOP", "UNSUBSCRIBE", "END", "QUIT", "CANCEL", "STOPALL", "REVOKE", "OPTOUT"):
+        # Mobile keyboards can append a period. Keep enrollment, sharing,
+        # confirmations and meetup commands strict even on the same channel.
+        if command.removesuffix(".") in ("STOP", "UNSUBSCRIBE", "END", "QUIT", "CANCEL", "STOPALL", "REVOKE", "OPTOUT"):
             self.update(address, {**choices, channel: False}, now, target=channel)
             return answer("Updates are off for this channel. Your meetups are unchanged. "
                           "To cancel, use LEAVE on another enabled channel or open My meetups. "
-                          "Send HIDE ALL to stop sharing contacts.",
+                          "Send HIDE ALL to hide your contacts and remove your saved Venmo username.",
                           ["START", "HIDE ALL"])
         if command == "HIDE ALL":
             hide_all()
-            return answer("Your contact details are hidden for all current meetups. Existing copies may remain.")
+            return answer("Your contact details are hidden for all current meetups. "
+                          "Saved Venmo username removed. Existing copies may remain.")
         window = self.attempts[slot]
         while window and window[0] <= now - timedelta(minutes=1):
             window.popleft()
@@ -379,7 +382,7 @@ class Replies:
                           "LEAVE with a code cancels a meetup. STOP or CANCEL turns off updates for this channel. "
                           "PROBLEM or NOSHOW immediately pauses the exchange and saves your report. "
                           "SHARE EMAIL or SHARE PHONE asks to share. HIDE stops sharing for one match. "
-                          "HIDE ALL stops sharing for every match.",
+                          "HIDE ALL stops sharing for every match and removes your saved Venmo username.",
                           ["STATUS", "STOP"])
         confirmed = command.startswith("CONFIRM ")
         if confirmed:
