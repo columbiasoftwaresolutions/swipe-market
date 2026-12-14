@@ -75,7 +75,8 @@ def rehearse():
         assert "STAGING_REVIEWER" not in app.config
         assert ("staging_replies" in app.extensions) == meetups
         assert ("demo_contact_choice" in tables) == meetups
-        assert len(tables) == 5 + 2 * meetups + alerts
+        assert ("demo_venmo_profile" in tables) == meetups
+        assert len(tables) == 5 + 3 * meetups + alerts
         user = User(name="Test", email="one@barnard.edu")
         db.session.add(SellerListing(user=user, dining_hall="Any", date="2099-01-02",
             start_time="12:00", end_time="14:00", price=5 if meetups else 0, payment_methods="Cash" if meetups else "None"))

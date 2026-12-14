@@ -124,6 +124,18 @@ def exercise():
             self.assertEqual(len(choices), 1, result)
             return choices[0]
 
+        def receipt(self, seller, key, channel="sms"):
+            prompt = self.send(seller, key, "RECEIVED", channel)
+            self.assertIn("Check your own Venmo activity", prompt["reply"])
+            self.assertIn("Ignore screenshots, requests and pending payments", prompt["reply"])
+            self.assertFalse(self.meeting(seller, key)["venmo"]["received"])
+            result = self.reply(seller, self.challenge(prompt), channel)
+            self.assertIn("reported receiving payment", result["acknowledgment"])
+            self.assertTrue(self.meeting(seller, key)["venmo"]["received"])
+            self.assertFalse(self.meeting(seller, key)["completed"])
+            self.assertIn(self.command(seller, key, "DONE", channel), result["commands"])
+            return result
+
         def private(self, who, key):
             row = self.meeting(who, key)
             self.assertIsNone(row.get("contact_email"))
@@ -312,6 +324,13 @@ def exercise():
             self.send(self.guest, key, "HERE", "email")
             self.private(self.owner, key)
             self.private(self.guest, key)
+            for who in (self.owner, self.guest):
+                menu = self.inbox(who)["messages"][0]
+                code = menu["codes"]["sms"]
+                self.assertNotIn("DONE " + code, menu["commands"]["sms"])
+                self.assertEqual(self.reply(who, "DONE " + code)["commands"], [])
+                self.assertEqual(self.post(who, f"/{key}/complete").status_code, 409)
+            self.receipt(self.owner, key)
             seller_prompt = self.send(self.owner, key, "DONE")
             self.assertIn("received payment", seller_prompt["reply"])
             first = self.challenge(seller_prompt)
@@ -332,6 +351,103 @@ def exercise():
                 self.assertEqual(self.meeting(who, key)["status"], "completed")
                 self.assertEqual(self.post(who, f"/{key}/complete").status_code, 409)
 
+        def test_receipt_belongs_to_the_seller_and_never_confirms_a_swipe(self):
+            self.enable(self.owner, self.guest, self.other)
+            key = self.accept(kind="buyer", cents=725)
+            seller, buyer = self.guest, self.owner
+            early = self.command(seller, key, "HERE").replace("HERE", "RECEIVED")
+            self.assertFalse(self.reply(seller, early)["commands"])
+            self.send(seller, key, "HERE")
+            self.send(buyer, key, "HERE")
+            buyer_code = self.inbox(buyer)["messages"][0]["codes"]["email"]
+            for action in ("RECEIVED", "DONE"):
+                self.assertFalse(self.reply(buyer, action + " " + buyer_code, "email")["commands"])
+            issued = self.command(seller, key, "RECEIVED", "email")
+            self.assertFalse(self.reply(seller, issued.replace("RECEIVED", "RECEIVED 7.24"), "email")["commands"])
+            prompt = self.reply(seller, issued, "email")
+            self.assertIn("receive $7.25 from this buyer", prompt["reply"])
+            confirm = self.challenge(prompt)
+            self.assertFalse(self.reply(seller, issued, "email")["commands"])
+            for user, channel in ((self.other, "email"), (buyer, "email"), (seller, "sms")):
+                self.assertFalse(self.reply(user, confirm, channel)["commands"])
+            self.assertFalse(self.meeting(buyer, key)["venmo"]["received"])
+            second = self.challenge(self.send(seller, key, "RECEIVED"))
+            self.reply(seller, confirm, "email")
+            self.assertFalse(self.reply(seller, confirm, "email")["commands"])
+            self.assertFalse(self.reply(seller, second)["commands"])
+            self.assertFalse(self.reply(buyer, "DONE " + buyer_code, "email")["commands"])
+            for user in (buyer, seller):
+                row = self.meeting(user, key)
+                self.assertTrue(row["venmo"]["received"])
+                self.assertFalse(row["completed"] or row["other_completed"])
+                self.assertEqual(row["status"], "accepted")
+                self.assertIn("Self-reported only", self.reply(user, "STATUS")["reply"])
+
+        def test_expiry_opt_out_and_dispute_each_stop_pending_receipts(self):
+            self.enable(self.owner, self.guest)
+            key = self.accept()
+            self.send(self.owner, key, "HERE")
+            self.send(self.guest, key, "HERE")
+            expired = self.challenge(self.send(self.owner, key, "RECEIVED"))
+            self.now.return_value += timedelta(minutes=5)
+            self.assertFalse(self.reply(self.owner, expired)["commands"])
+            canceled = self.challenge(self.send(self.owner, key, "RECEIVED"))
+            self.reply(self.owner, "STOP")
+            self.enable(self.owner)
+            self.assertFalse(self.reply(self.owner, canceled)["commands"])
+            self.assertFalse(self.meeting(self.guest, key)["venmo"]["received"])
+            paused = self.challenge(self.send(self.owner, key, "RECEIVED"))
+            self.send(self.guest, key, "PROBLEM")
+            self.assertFalse(self.reply(self.owner, paused)["commands"])
+            from staging import Meetup
+            row = db.session.get(Meetup, key)
+            self.assertTrue(row.flagged)
+            self.assertFalse(row.contact_choice and row.contact_choice.received_at)
+            self.assertNotIn("RECEIVED", self.reply(self.owner, "STATUS")["reply"])
+
+        def test_username_stays_out_of_all_messages_and_hide_revokes_only_this_match(self):
+            self.enable(self.owner, self.guest)
+            key = self.accept()
+            username = "demo_profile_only"
+            self.ok(self.post(self.owner, f"/{key}/venmo", username=username, revision=0, share_revision=0))
+            second = self.accept()
+            self.send(self.owner, key, "HERE")
+            self.send(self.guest, key, "HERE")
+            self.assertEqual(self.meeting(self.guest, key)["venmo"]["username"], username)
+            for student in (self.owner, self.guest):
+                self.assertNotIn(username, str(self.inbox(student)["messages"]))
+                for channel in ("sms", "email"):
+                    menu = self.reply(student, "STATUS", channel)
+                    self.assertIn("Check Venmo receipt" if student == self.owner else "Awaiting seller check",
+                                  menu["reply"])
+                    self.assertNotIn(username, str(menu))
+                    self.assertNotIn(username, str(self.reply(student, menu["commands"][0], channel)))
+            prompt = self.send(self.owner, key, "RECEIVED", "email")
+            self.assertNotIn(username, str(prompt))
+            self.send(self.owner, key, "HIDE")
+            self.assertFalse(self.reply(self.owner, self.challenge(prompt), "email")["commands"])
+            self.assertNotIn("username", self.meeting(self.guest, key)["venmo"])
+            self.assertFalse(self.meeting(self.owner, key)["venmo"]["sharing"])
+            self.assertTrue(self.meeting(self.owner, second)["venmo"]["sharing"])
+            self.assertNotIn(username, str(self.reply(self.owner, "HIDE ALL", "email")))
+            self.assertFalse(self.meeting(self.owner, second)["venmo"]["sharing"])
+            self.assertIsNone(self.inbox(self.owner)["venmo_profile"]["username"])
+
+        def test_removing_saved_username_cancels_an_existing_receipt_prompt(self):
+            self.enable(self.owner, self.guest)
+            key = self.accept()
+            self.ok(self.post(self.owner, f"/{key}/venmo", username="sample_seller", revision=0, share_revision=0))
+            self.send(self.owner, key, "HERE")
+            self.send(self.guest, key, "HERE")
+            prompt = self.challenge(self.send(self.owner, key, "RECEIVED"))
+            self.ok(self.post(self.owner, "/venmo", username="", revision=1))
+            self.assertFalse(self.reply(self.owner, prompt)["commands"])
+            self.assertFalse(self.meeting(self.owner, key)["venmo"]["received"])
+            self.assertNotIn("username", self.meeting(self.guest, key)["venmo"])
+            choices = self.reply(self.owner, "STATUS")["commands"]
+            self.assertFalse(any(cmd.startswith("HIDE ") for cmd in choices))
+            self.receipt(self.owner, key)
+
         def test_concurrent_checkins_and_confirmations_survive_refresh_on_both_channels(self):
             self.enable(self.owner, self.guest)
             key = self.accept()
@@ -350,6 +466,7 @@ def exercise():
             self.assertFalse(self.reply(self.guest, second, "email")["commands"])
             self.assertFalse(self.reply(self.owner, "DONE " + old_wait_code)["commands"])
 
+            self.receipt(self.owner, key)
             seller = self.challenge(self.send(self.owner, key, "DONE"))
             buyer = self.challenge(self.send(self.guest, key, "DONE", "email"))
             self.assertFalse(self.reply(self.owner, seller, "email")["commands"])
@@ -369,6 +486,7 @@ def exercise():
             key = self.accept(kind="buyer")
             self.send(self.owner, key, "HERE", "email")
             self.send(self.guest, key, "HERE")
+            self.receipt(self.guest, key, "email")
             early = self.command(self.owner, key, "DONE", "email")
             other = self.challenge(self.send(self.guest, key, "DONE"))
             self.reply(self.guest, other)
@@ -385,6 +503,7 @@ def exercise():
             key = self.accept()
             self.send(self.owner, key, "HERE")
             self.send(self.guest, key, "HERE", "email")
+            self.receipt(self.owner, key)
             old = self.challenge(self.send(self.owner, key, "DONE"))
             from staging import Meetup
             db.session.get(Meetup, key).payment = "Cash"
@@ -419,6 +538,7 @@ def exercise():
                 self.assertIn(self.owner, self.reply(self.guest, "STATUS", channel)["reply"])
             self.send(self.owner, key, "HERE")
             self.send(self.guest, key, "HERE")
+            self.receipt(self.owner, key)
             confirm = self.challenge(self.send(self.owner, key, "DONE"))
             report = self.send(self.guest, key, "PROBLEM", "email")
             self.assertNotIn(self.owner, report["reply"])
@@ -448,6 +568,7 @@ def exercise():
             self.share(self.owner, key, email=True)
             self.send(self.owner, key, "HERE")
             self.send(self.guest, key, "HERE")
+            self.receipt(self.owner, key)
             self.now.return_value += timedelta(minutes=30)
             pending = self.challenge(self.send(self.guest, key, "DONE", "email"))
             self.now.return_value += timedelta(minutes=1)
@@ -478,7 +599,7 @@ def exercise():
                 self.assertNotIn(other, options["reply"])
                 self.assertNotIn(phones[who], options["reply"])
                 self.assertIn(self.command(who, key, verb, channel), options["commands"])
-                self.assertFalse(any(cmd.startswith(("HERE ", "DONE ", "SHARE ", "LEAVE "))
+                self.assertFalse(any(cmd.startswith(("HERE ", "RECEIVED ", "DONE ", "SHARE ", "LEAVE "))
                                      for cmd in options["commands"]))
                 result = self.send(who, key, verb, channel)
                 self.assertNotIn(other, result["reply"])
@@ -794,6 +915,14 @@ def callbacks():
             seller_here = current(seller, "sms", "HERE")
             hook("sms", seller_here)
             hook("email", buyer_here)
+            assert "Never pay twice" in latest(buyer, "email")
+            assert "RECEIVED" not in latest(buyer, "email") and "DONE" not in latest(buyer, "email")
+            hook("sms", current(seller, "sms", "RECEIVED"))
+            assert "Check your own Venmo activity" in latest(seller, "sms")
+            assert read()["meetups"][0]["venmo"]["received"] is False
+            hook("sms", current(seller, "sms", "CONFIRM"))
+            assert "Do not pay again" in latest(buyer, "email")
+            assert read()["meetups"][0]["venmo"]["received"] is True
             seller_done = current(seller, "sms", "DONE")
             buyer_done = current(buyer, "email", "DONE")
             hook("sms", seller_done)

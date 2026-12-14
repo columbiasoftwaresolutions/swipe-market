@@ -207,7 +207,7 @@ class StagingTransportTests(unittest.TestCase):
 
     def test_human_labels_keep_the_original_reply_and_copyable_command(self):
         verbs = ["ACCEPT", "PASS", "LEAVE", "HERE", "DONE", "CONFIRM", "YES", "PROBLEM", "NOSHOW",
-                 "SHARE EMAIL", "SHARE PHONE", "HIDE"]
+                 "SHARE EMAIL", "SHARE PHONE", "HIDE", "RECEIVED"]
         choices = [verb + " AG342SET" for verb in verbs] + ["START", "STOP", "STATUS", "HELP", "HIDE ALL"]
         mail = self.draft_mail(choices, meeting_id=42)
         self.assertEqual(mail["Subject"], "Swipe Market [Test] #42 Meetup accepted")
@@ -226,6 +226,7 @@ class StagingTransportTests(unittest.TestCase):
             self.assertNotEqual(label, command)
         self.assertIn(">Accept meetup</a>", html)
         self.assertIn(">Check in</a>", html)
+        self.assertIn(">Check Venmo receipt</a>", html)
         self.assertIn(">Report a no-show</a>", html)
         self.assertIn(">Cancel meetup</a>", html)
         self.assertIn(">Turn off email updates</a>", html)
@@ -258,6 +259,7 @@ class StagingTransportTests(unittest.TestCase):
 
     def test_confirmation_drafts_name_what_the_student_confirms(self):
         for prompt, label in (("Share your university email?", "Confirm sharing"),
+                              ("Check your own Venmo activity. Did you receive $7.25?", "Confirm receipt"),
                               ("Confirm only if you got in and paid.", "Confirm swipe")):
             message = self.draft_mail(["CONFIRM AG342SET"], email="[Test] #6 Ferris. " + prompt)
             self.assertIn(f">{label}</a>", message.get_content())

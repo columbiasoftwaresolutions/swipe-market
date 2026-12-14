@@ -13,7 +13,7 @@ AT = datetime(2030, 7, 2, 4, 3)
 def meetup(key=1, **changes):
     values = dict(id=key, owner_id=1, requester_id=2, listing_type="seller",
                   at_utc=AT, hall="Ferris", status="accepted", price=7.05, payment="Venmo",
-                  flagged=False, owner_arrived=False,
+                  flagged=False, owner_arrived=False, contact_choice=None,
                   requester_arrived=False, owner_completed=False, requester_completed=False,
                   local=lambda: AT.replace(tzinfo=timezone.utc).astimezone(NEW_YORK))
     return SimpleNamespace(**{**values, **changes})
@@ -57,6 +57,7 @@ class DemoMessageTests(unittest.TestCase):
         self.assertIn("Your match checked in", preview(user=2, owner_arrived=True)["sms"])
         both = dict(owner_arrived=True, requester_arrived=True)
         self.assertIn("Both checked in", preview(**both)["sms"])
+        both["contact_choice"] = SimpleNamespace(received_at=AT)
         both["owner_completed"] = True
         self.assertIn("Waiting for the other confirmation", preview(**both)["sms"])
         response = preview(user=2, minutes=30, **both)
@@ -79,6 +80,24 @@ class DemoMessageTests(unittest.TestCase):
     def test_direct_payment_confirmation_is_role_specific(self):
         for listing_type, buyer, seller in (("seller", 2, 1), ("buyer", 1, 2)):
             args = dict(owner_arrived=True, requester_arrived=True, listing_type=listing_type)
+            before = preview(seller, **args)
+            self.assertIn("check your own Venmo activity", before["sms"])
+            self.assertIn("pending payment", before["email"])
+            self.assertIn("screenshot", before["email"])
+            self.assertIn("QR code in person", preview(buyer, **args)["sms"])
+            self.assertIn("Never pay twice", preview(buyer, **args)["email"])
+            self.assertIn("Tag as a purchase", preview(buyer, **args)["email"])
+            for user in (seller, buyer):
+                self.assertNotIn("Confirm only if", preview(user, **args)["sms"])
+                cash = preview(user, payment="Cash", **args)["sms"]
+                self.assertIn("Confirm only if", cash)
+                self.assertNotIn("Venmo", cash)
+            args["contact_choice"] = SimpleNamespace(received_at=AT)
+            after = preview(seller, **args)
+            self.assertNotEqual(before["id"], after["id"])
+            self.assertIn("Seller reported payment", after["sms"])
+            self.assertIn("Self-reported only", preview(buyer, **args)["email"])
+            self.assertIn("Do not pay again", preview(buyer, **args)["sms"])
             self.assertIn("got in and paid", preview(buyer, **args)["sms"])
             self.assertIn("received payment", preview(seller, **args)["sms"])
             for user in (buyer, seller):

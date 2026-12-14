@@ -15,8 +15,12 @@ class Element {
   dataset = {};
   children = [];
   classList = {toggle() {}, contains() { return false; }};
-  append(...children) { this.children.push(...children); }
-  replaceChildren(...children) { this.children = children; }
+  append(...children) {
+    for (const child of children) if (child instanceof Element) child.parent = this;
+    this.children.push(...children);
+  }
+  replaceChildren(...children) { this.children = []; this.append(...children); }
+  remove() { this.parent.children = this.parent.children.filter(child => child !== this); }
   addEventListener(event, handler) { this[event] = handler; }
   elementsBySelector = {};
   querySelector(key) { return this.elementsBySelector[key] ??= new Element(); }
@@ -63,7 +67,8 @@ async function fixture(sandbox = false) {
   const window = {};
   runInNewContext(script, {
     window, document: {querySelector: get, createElement: () => new Element(),
-      querySelectorAll: () => [contact], addEventListener() {}, dispatchEvent() {}},
+      get hidden() { return !!state.hidden; },
+      querySelectorAll: () => [contact], addEventListener(key, fn) { state[key] = fn; }, dispatchEvent() {}},
     sessionStorage: {setItem(key, value) { state.stored = {key, value: JSON.parse(value)}; }},
     Intl: {DateTimeFormat: Clock, NumberFormat: Intl.NumberFormat},
     Option: Element, CustomEvent: class {}, location: {pathname: '/', search: '?type=seller'},
@@ -72,8 +77,10 @@ async function fixture(sandbox = false) {
       if (!options.method) {
         const snapshot = state.meetups;
         if (state.waitRead) await state.waitRead;
+        if (state.offline) throw new Error('Offline');
         if (state.signedOut) return {ok: false, status: 401};
         return {ok: true, json: () => ({success: true, meetups: snapshot,
+          venmo_profile: state.profile,
           messages: state.messages, delivery: state.delivery, delivery_due: state.deliveryDue})};
       }
       const body = JSON.parse(options.body);
@@ -90,6 +97,11 @@ async function fixture(sandbox = false) {
       }
       if (url === '/api/meetups/reply') {
         return {ok: true, json: () => ({success: true, ...state.reply})};
+      }
+      if (url.endsWith('/review')) return {ok: true, json: () => ({success: true, meetup: state.result})};
+      if (url === '/api/meetups/venmo') {
+        state.profile = {username: null, revision: state.profile.revision + 1};
+        return {ok: true, json: () => ({success: true, venmo_profile: state.profile})};
       }
       if (url.endsWith('/availability')) return {ok: true, json: () => ({success: true, listing: state.listing})};
       if (url.endsWith('/block')) {
@@ -191,7 +203,7 @@ test('an unavailable payment choice blocks paid proposals, while free proposals 
 test('staging requires payment and entry confirmation from both students without automatic contact sharing', async () => {
   for (const buyer of [true, false]) {
     const ui = await fixture(true);
-    const m = demoMeeting({is_owner: !buyer, contact_email: 'other@school.example',
+    const m = demoMeeting({is_owner: !buyer, contact_email: 'other@school.example', venmo: {received: true},
       arrived: true, other_arrived: true});
     ui.meetups = [m];
     await ui.poll();
@@ -967,4 +979,171 @@ test('competing requests are grouped, and accepting one preserves the reservatio
   await ui.find('Accept').onclick();
   await flush();
   assert.equal(ui.get('#mu-status').textContent, 'Meetup accepted. The swipe is reserved.');
+});
+
+const venmoMeeting = overrides => demoMeeting({
+  arrived: true, other_arrived: true,
+  venmo: {received: false, username: 'Mock-seller_01'}, ...overrides
+});
+const reviewLabel = 'Review $9.50 Venmo payment';
+
+test('Venmo settings require seller consent and current revisions in either listing direction', async () => {
+  for (const listing_type of ['buyer', 'seller']) {
+    const ui = await fixture(true);
+    const v = {received: false, sharing: false, revision: 3, share_revision: 7, username: null};
+    const m = demoMeeting({listing_type, is_owner: listing_type === 'seller', venmo: v});
+    ui.meetups = [m];
+    await ui.poll();
+    assert(!ui.find(reviewLabel) && !ui.find('Check Venmo receipt'));
+    const input = ui.find('Venmo username');
+    for (const value of ['', '@', '@@invalid', 'a'.repeat(31), 'abcd', 'example.com', 'sample?txn=pay', 'my username']) {
+      input.value = value;
+      await ui.find('Save and share').onclick();
+      assert.equal(ui.writes.length, 0);
+      assert(input.focused);
+    }
+    const username = 'Mock-seller_01';
+    input.value = ' @' + username + ' ';
+    ui.result = {...m, venmo: {...v, sharing: true, username, revision: 4, share_revision: 8}};
+    await ui.find('Save and share').onclick();
+    await flush();
+    assert.deepEqual(ui.writes[0], {url: '/api/meetups/88/venmo', body: {username, revision: 3, share_revision: 7}});
+    assert.equal(ui.find('Venmo username').value, username);
+    ui.result = {...m, venmo: {...v, username, revision: 4, share_revision: 9}};
+    await ui.find('Hide contact for this meetup').onclick();
+    await flush();
+    assert.deepEqual(ui.writes[1], {url: '/api/meetups/88/hide', body: {}});
+    assert(!ui.find('Hide contact for this meetup'));
+    ui.result = m;
+    await ui.find('Remove username').onclick();
+    await flush();
+    assert.deepEqual(ui.writes[2], {url: '/api/meetups/88/venmo', body: {username: '', revision: 4, share_revision: 9}});
+  }
+});
+
+test('Venmo username can be removed even when there are no active meetups', async () => {
+  const ui = await fixture(true);
+  const panel = ui.get('#mu-sandbox');
+  ui.profile = {username: 'SampleUser', revision: 8};
+  await ui.poll();
+  assert(!panel.find('SampleUser'));
+  await panel.find('Remove saved Venmo username').onclick();
+  await flush();
+  assert.deepEqual(ui.writes, [{url: '/api/meetups/venmo', body: {username: '', revision: 8}}]);
+  assert(!panel.find('Remove saved Venmo username'));
+});
+
+test('buyer only sees a fresh simulated review after both check-ins, with no payment or confirmation action', async () => {
+  for (const listing_type of ['seller', 'buyer']) {
+    const ui = await fixture(true);
+    const m = venmoMeeting({listing_type, is_owner: listing_type === 'buyer'});
+    ui.meetups = [{...m, other_arrived: false}];
+    await ui.poll();
+    assert(!ui.find(reviewLabel) && !ui.find('@Mock-seller_01'));
+    ui.meetups = [m];
+    await ui.poll();
+    assert(!ui.find('Venmo username') && !ui.find('Check Venmo receipt') && !ui.find('Mark complete'));
+    assert(!ui.find('@Mock-seller_01'));
+    ui.result = m;
+    let release;
+    ui.waitWrite = new Promise(resolve => { release = resolve; });
+    const trigger = ui.find(reviewLabel);
+    const review = trigger.onclick();
+    trigger.onclick();
+    assert(!ui.find('@Mock-seller_01'));
+    release();
+    await review;
+    await flush();
+    assert.deepEqual(ui.writes, [{url: '/api/meetups/88/review', body: {}}]);
+    assert.equal(ui.find('@Mock-seller_01').href, undefined);
+    assert(!ui.find('Mark complete'));
+    assert(ui.find('Report a problem'));
+    ui.find('Close review').onclick();
+    assert(!ui.find('@Mock-seller_01') && trigger.focused);
+    ui.result = {...m, venmo: {received: false}};
+    ui.meetups = [ui.result];
+    await ui.poll();
+    await ui.find(reviewLabel).onclick();
+    await flush();
+    assert(ui.find('No username shared'));
+    ui.meetups = [{...m, venmo: {received: true}}];
+    await ui.poll();
+    assert(!ui.find('Close review') && !ui.find(reviewLabel));
+    assert(ui.find('Mark complete'));
+  }
+});
+
+test('a stale or retargeted review never displays the old or new recipient', async () => {
+  const ui = await fixture(true);
+  const m = venmoMeeting();
+  ui.meetups = [m];
+  await ui.poll();
+  for (const change of [{status: 'expired'}, {id: 90}, {listing_id: 5}, {listing_type: 'buyer'},
+    {price: 9.51}, {time: '19:11'}, {hall: 'John Jay'}, {payment: 'Cash'}, {is_owner: true},
+    {can_check_in: false}, {other_arrived: false}, {completed: true}, {other_completed: true},
+    {flagged: true}, {report_only: true}, {venmo: {received: true}}, {venmo: {received: false}},
+    {venmo: {received: false, username: 'DifferentName'}}]) {
+    ui.result = {...m, ...change};
+    await ui.find(reviewLabel).onclick();
+    await flush();
+    assert(!ui.find('Close review') && !ui.find('@Mock-seller_01') && !ui.find('@DifferentName'));
+    assert.match(ui.get('#mu-status').textContent, /recipient changed/);
+  }
+});
+
+test('review closes on backgrounding, connectivity loss, signout, and revocation', async () => {
+  for (const condition of ['hidden', 'offline', 'signedOut', 'revoke', 'flagged', 'report_only']) {
+    const ui = await fixture(true);
+    ui.meetups = [ui.result = venmoMeeting()];
+    await ui.poll();
+    await ui.find(reviewLabel).onclick();
+    await flush();
+    assert(ui.find('@Mock-seller_01'));
+    if (condition === 'revoke') ui.meetups = [venmoMeeting({venmo: {received: false}})];
+    else if (['flagged', 'report_only'].includes(condition)) ui.meetups = [venmoMeeting({[condition]: true})];
+    else ui[condition] = true;
+    if (condition === 'hidden') ui.visibilitychange();
+    else await ui.poll();
+    assert(!ui.find('@Mock-seller_01') && !ui.find('Close review'));
+  }
+});
+
+test('manual receipt is seller-only, explicit, and distinct from both students confirming entry', async () => {
+  for (const listing_type of ['seller', 'buyer']) {
+    const ui = await fixture(true);
+    const m = venmoMeeting({listing_type, is_owner: listing_type === 'seller'});
+    ui.meetups = [m];
+    await ui.poll();
+    assert(!ui.find(reviewLabel) && !ui.find('Mark complete'));
+    ui.find('Check Venmo receipt').onclick();
+    assert(ui.find('I received $9.50'));
+    ui.find('Go back').onclick();
+    assert.equal(ui.writes.length, 0);
+    ui.find('Check Venmo receipt').onclick();
+    ui.result = {...m, venmo: {received: true}};
+    const confirm = ui.find('I received $9.50');
+    const first = confirm.onclick();
+    confirm.onclick();
+    await first;
+    await flush();
+    assert.deepEqual(ui.writes, [{url: '/api/meetups/88/received', body: {}}]);
+    assert(!ui.find(reviewLabel) && !ui.find('Check Venmo receipt'));
+    assert(ui.find('Mark complete') && ui.find('Report a problem'));
+  }
+});
+
+test('Venmo rehearsal is absent from production, cash, free, malformed and closed meetups', async () => {
+  for (const sandbox of [false, true]) {
+    const ui = await fixture(sandbox);
+    const cases = [{payment: 'Cash'}, {price: 0}, {flagged: true}, {report_only: true}, {status: 'expired'},
+      {status: 'canceled'}, {status: 'pending'}, {status: 'completed'}, {venmo: undefined},
+      {venmo: {received: false, username: '../bad-name'}}];
+    if (!sandbox) cases.push({});
+    for (const change of cases) {
+      ui.meetups = [venmoMeeting(change)];
+      await ui.poll();
+      assert(!ui.find(reviewLabel) && !ui.find('Check Venmo receipt') && !ui.find('Venmo username'));
+      if (sandbox && 'venmo' in change) assert(!ui.find('Mark complete'));
+    }
+  }
 });

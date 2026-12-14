@@ -272,8 +272,10 @@ def weekly_donations(page, base, errors):
 def staging_flow():
     """Simulate replies and a direct, in-person exchange in two isolated sessions."""
     from staging_replies import Replies, install_contacts
+    from staging_venmo import install_preferences
 
     seller_email, buyer_email = "demo@columbia.edu", "tester@barnard.edu"
+    username = "sample_seller-42"
     errors, delivery = [], Mock()
     app.config.update(STAGING=True, STAGING_TESTERS=frozenset([seller_email, buyer_email]),
                       MEETUP_NOTIFY=delivery, ALERT_NOTIFY=delivery)
@@ -285,6 +287,7 @@ def staging_flow():
         db.session.remove()
         db.engine.dispose()
         contacts = install_contacts(db, Meetup)
+        app.extensions["venmo_profile"] = install_preferences(db, User)
         app.extensions["staging_replies"] = Replies(None, app.config["STAGING_TESTERS"], contacts, {})
         db.create_all()
         owner = User(email=seller_email, name="Demo")
@@ -362,9 +365,19 @@ def staging_flow():
         seller.bring_to_front()
         button(seller, "Stop sharing").click()
         expect(button(seller, "Share email")).to_be_visible()
+
+        # Only the seller can opt in, and one arrival must not reveal their
+        # username to the buyer or put it into any notification preview.
+        seller.locator(".mu-venmo-settings summary").click()
+        seller.locator(".mu-venmo-settings input").fill("@" + username)
+        with seller.expect_response("**/api/meetups/*/venmo") as saved:
+            button(seller, "Save and share").click()
+        assert saved.value.ok
+        expect(messages).not_to_contain_text(username)
         button(seller, "I’m here").click()
         expect(button(seller, "I’m here")).to_have_count(0)
         expect(button(seller, "Mark complete")).to_have_count(0)
+        expect(button(seller, "Check Venmo receipt")).to_have_count(0)
 
         buyer.bring_to_front()
         buyer.reload(wait_until="networkidle")
@@ -372,7 +385,49 @@ def staging_flow():
         expect(button(buyer, "Mark complete")).to_have_count(0)
         expect(buyer.locator("#mu-active .mu-contact")).not_to_contain_text(seller_email)
         expect(buyer.locator("#mu-messages")).not_to_contain_text(seller_email)
+        expect(buyer.locator("#my-meetups")).not_to_contain_text(username)
+        expect(buyer.locator(".mu-venmo-settings")).to_have_count(0)
+        review = button(buyer, "Review $7.00 Venmo payment")
+        expect(review).to_have_count(0)
         button(buyer, "I’m here").click()
+        with buyer.expect_response("**/api/meetups/*/review") as checked:
+            review.click()
+        assert checked.value.ok
+        expect(buyer.locator(".mu-venmo-review")).to_contain_text("Simulation only")
+        expect(buyer.locator(".mu-venmo-review")).to_contain_text("$7.00")
+        expect(buyer.locator(".mu-venmo-review")).to_contain_text("@" + username)
+        expect(buyer.locator('#my-meetups a[href*="venmo" i]')).to_have_count(0)
+        expect(buyer.locator("#mu-messages")).not_to_contain_text(username)
+        expect(button(buyer, "Check Venmo receipt")).to_have_count(0)
+        expect(button(buyer, "Mark complete")).to_have_count(0)
+        fits(buyer)
+        button(buyer, "Close review").click()
+        expect(buyer.locator(".mu-venmo-review")).to_be_hidden()
+
+        # Reviewing the simulated handoff cannot acknowledge receipt. The
+        # seller must do that separately before either side can finish.
+        seller.bring_to_front()
+        seller.reload(wait_until="networkidle")
+        expect(messages).not_to_contain_text(username)
+        expect(button(seller, "Review $7.00 Venmo payment")).to_have_count(0)
+        expect(button(seller, "Mark complete")).to_have_count(0)
+        button(seller, "Check Venmo receipt").click()
+        expect(seller.locator("#mu-active")).to_contain_text("pending")
+        expect(seller.locator("#mu-active")).to_contain_text("screenshot")
+        expect(button(seller, "Mark complete")).to_have_count(0)
+        with seller.expect_response("**/api/meetups/*/received") as acknowledged:
+            button(seller, "I received $7.00").click()
+        assert acknowledged.value.ok
+        expect(button(seller, "Mark complete")).to_be_visible()
+        expect(button(seller, "Check Venmo receipt")).to_have_count(0)
+        expect(button(seller, "Report a problem")).to_be_visible()
+        expect(messages).not_to_contain_text(username)
+
+        buyer.bring_to_front()
+        buyer.reload(wait_until="networkidle")
+        expect(review).to_have_count(0)
+        expect(buyer.locator("#my-meetups")).not_to_contain_text(username)
+        expect(button(buyer, "Report a problem")).to_be_visible()
         button(buyer, "Mark complete").click()
         expect(buyer.locator("#mu-active")).to_contain_text("Did you get in and pay $7.00?")
         expect(buyer.locator("#mu-active")).not_to_contain_text(seller_email)
@@ -392,6 +447,12 @@ def staging_flow():
         expect(seller.locator("#mu-history ul")).to_contain_text("Completed")
         expect(seller.locator("#mu-active li")).to_have_count(0)
         expect(seller.locator("#mu-wallet, .mu-hold")).to_have_count(0)
+        # Removing a saved username must not require another booking.
+        remove = seller.get_by_role("button", name="Remove saved Venmo username", exact=True)
+        with seller.expect_response(base + "/api/meetups/venmo") as removed:
+            remove.click()
+        assert removed.value.ok
+        expect(remove).to_have_count(0)
         buyer.bring_to_front()
         buyer.reload(wait_until="networkidle")
         expect(buyer.locator("#mu-history ul")).to_contain_text("Completed")
@@ -400,6 +461,7 @@ def staging_flow():
         expect(buyer.locator("#mu-messages li")).to_have_count(1)
         expect(buyer.locator("#mu-messages")).to_contain_text("Swipe complete")
         expect(buyer.locator("#mu-messages")).not_to_contain_text(seller_email)
+        expect(buyer.locator("#my-meetups")).not_to_contain_text(username)
         fits(buyer)
         browser.close()
         delivery.assert_not_called()
@@ -410,8 +472,10 @@ def staging_flow():
         meetup = Meetup.query.one()
         assert meetup.status == "completed" and meetup.payment == "Venmo" and meetup.price == 7
         assert meetup.owner_arrived and meetup.requester_arrived
+        assert meetup.contact_choice.received_at is not None
+        assert app.extensions["venmo_profile"].read(meetup.owner_id)["username"] is None
         assert meetup.owner_completed and meetup.requester_completed
-    print("Staging opt-ins, SMS acceptance, contact sharing and revocation, and two-sided confirmation passed.")
+    print("Staging opt-ins, SMS acceptance, contact privacy, manual Venmo receipt and dual confirmation passed.")
 
 
 def run():

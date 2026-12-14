@@ -119,12 +119,154 @@ def exercise():
                         self.assertEqual((meeting["price"], meeting["payment"]), (32, method))
                         self.assertIsNone(meeting["contact_email"])
                         self.assertIsNone(meeting.get("contact_phone"))
+                    if method == "Venmo":
+                        self.denied(self.act(BOB, key, "complete"))
+                        self.denied(self.act(ALICE, key, "complete"))
+                        self.ok(self.act(ALICE, key, "received"))
+                    else:
+                        self.denied(self.act(BOB, key, "received"))
+                        self.assertNotIn("venmo", meeting)
                     self.ok(self.act(ALICE, key, "complete"))
                     self.denied(self.act(ALICE, key, "complete"))
                     self.assertEqual(self.meeting(key)["status"], "accepted")
                     self.ok(self.act(BOB, key, "complete"))
                     self.denied(self.act(BOB, key, "complete"))
                     self.assertEqual(self.meeting(key)["status"], "completed")
+
+        def share_name(self, key, who=ALICE, username="@Test_Seller-1"):
+            value = self.meeting(key, who)["venmo"]
+            return self.act(who, key, "venmo", username=username, revision=value["revision"],
+                            share_revision=value["share_revision"])
+
+        def test_manual_receipt_is_separate_and_seller_only_for_both_listing_types(self):
+            for kind, seller, buyer in (("seller", ALICE, BOB), ("buyer", BOB, ALICE)):
+                with self.subTest(kind=kind):
+                    key = self.reserve(kind=kind)
+                    name = "Sample-" + kind
+                    self.ok(self.share_name(key, seller, name))
+                    self.denied(self.act(OTHER, key, "review"))
+                    self.denied(self.act(buyer, key, "venmo", username="other", revision=0, share_revision=0))
+                    self.denied(self.act(seller, key, "received"))
+                    self.ok(self.act(buyer, key, "arrive"))
+                    self.denied(self.act(buyer, key, "review"))
+                    self.assertNotIn(name, str(self.inbox(buyer)))
+                    self.ok(self.act(seller, key, "arrive"))
+                    self.denied(self.act(seller, key, "review"))
+                    self.denied(self.act(buyer, key, "review", amount=1))
+                    for other in (OTHER, buyer):
+                        self.denied(self.act(other, key, "received"))
+                    self.denied(self.act(seller, key, "received", payer=buyer, price=7.25))
+                    result = self.ok(self.act(buyer, key, "review"))["meetup"]
+                    self.assertEqual(result["venmo"], {"username": name, "received": False})
+                    self.assertEqual(result["price"], 7.25)
+                    self.assertNotIn(name, str(self.inbox(buyer)["messages"]))
+                    self.assertNotIn(name, str(self.inbox(seller)["messages"]))
+                    self.assertNotIn(name, str(self.inbox(OTHER)))
+                    with patch.object(db.session, "commit", side_effect=SQLAlchemyError("forced failure")):
+                        self.assertEqual(self.act(seller, key, "received").status_code, 503)
+                    for actor in (buyer, seller):
+                        self.denied(self.act(actor, key, "complete", received=True))
+                    self.ok(self.act(seller, key, "received"))
+                    self.denied(self.act(seller, key, "received"))
+                    self.denied(self.act(buyer, key, "review"))
+                    for actor in (buyer, seller):
+                        current = self.meeting(key, actor)
+                        self.assertEqual(current["venmo"], {"received": True})
+                        self.assertEqual(current["status"], "accepted")
+                        self.assertFalse(current["completed"] or current["other_completed"])
+                    self.ok(self.act(buyer, key, "complete"))
+                    self.ok(self.act(seller, key, "complete"))
+                    self.assertNotIn("venmo", self.meeting(key))
+
+        def test_venmo_revision_never_retargets_an_old_match(self):
+            key = self.reserve()
+            for raw in ("bad", "1" * 31, "@@double", "user.name", "@", "https://example.invalid/", 5,
+                        ["Somebody"], "other?txn=pay", "bad\nname", "pay@domain.com", "venmο"):
+                self.denied(self.share_name(key, username=raw))
+            self.ok(self.share_name(key))
+            another = self.reserve()
+            for k in (key, another):
+                for actor in (ALICE, BOB):
+                    self.ok(self.act(actor, k, "arrive"))
+                self.assertEqual(self.meeting(k)["venmo"]["username"], "Test_Seller-1")
+            old = self.meeting(key, ALICE)["venmo"]
+            self.ok(self.act(ALICE, key, "hide"))
+            self.denied(self.act(ALICE, key, "venmo", username="Test_Seller-1", revision=old["revision"],
+                                 share_revision=old["share_revision"]))
+            self.assertNotIn("username", self.meeting(key)["venmo"])
+            self.assertIn("username", self.meeting(another)["venmo"])
+            self.ok(self.share_name(key, username="Sample2"))
+            self.assertEqual(self.meeting(key)["venmo"]["username"], "Sample2")
+            self.assertNotIn("username", self.meeting(another)["venmo"])
+            self.denied(self.post(ALICE, "/venmo", username="", revision=old["revision"]))
+            self.denied(self.post(ALICE, "/venmo", username="other", revision=2))
+            self.ok(self.post(ALICE, "/venmo", username="", revision=2))
+            self.assertNotIn("Sample2", str(self.inbox(BOB)))
+            self.ok(self.share_name(another, username="Sample2"))
+            self.assertNotIn("username", self.meeting(key)["venmo"])
+            self.assertIn("username", self.meeting(another)["venmo"])
+
+        def test_venmo_block_no_reexposure_on_unblock_report_or_timeout(self):
+            key = self.reserve()
+            self.ok(self.share_name(key))
+            for actor in (ALICE, BOB):
+                self.ok(self.act(actor, key, "arrive"))
+            self.assertIn("username", self.meeting(key)["venmo"])
+            self.ok(self.act(BOB, key, "block"))
+            self.assertNotIn("venmo", self.meeting(key))
+            self.denied(self.act(BOB, key, "review"))
+            self.denied(self.act(ALICE, key, "received"))
+            unblock = self.clients[BOB].post("/api/unblock_user", json={"blocked_uni": "alice"}, base_url=BASE)
+            self.assertEqual(unblock.status_code, 200)
+            self.assertNotIn("username", self.meeting(key)["venmo"])
+            self.ok(self.share_name(key))
+            self.now.return_value += timedelta(minutes=30)
+            self.ok(self.act(BOB, key, "review"))
+            self.now.return_value += timedelta(minutes=1)
+            self.denied(self.act(BOB, key, "review"))
+            self.denied(self.act(ALICE, key, "received"))
+            self.assertNotIn("venmo", self.meeting(key))
+            self.ok(self.act(BOB, key, "report", reason="no_swipe"))
+            self.assertTrue(self.meeting(key)["flagged"])
+
+        def test_flagged_cases_require_an_explicit_nonparticipant_and_never_show_contacts(self):
+            route = "/staging/reports"
+            key = self.reserve(kind="buyer")
+            self.ok(self.share_name(key, BOB, "Hidden_Seller"))
+            self.ok(self.act(BOB, key, "share", email=True, phone=False, revision=1))
+            for actor in (ALICE, BOB):
+                self.ok(self.act(actor, key, "arrive"))
+            self.ok(self.act(BOB, key, "received"))
+            self.ok(self.act(ALICE, key, "report", reason="no_swipe"))
+            self.reserve(cents=1234)  # An unflagged reservation must not appear.
+
+            def page(who):
+                return self.clients[who].get(route, base_url=BASE)
+
+            for actor in USERS:
+                self.assertEqual(page(actor).status_code, 404)
+            with patch.dict(app.config, STAGING_REPORT_REVIEWER=OTHER):
+                self.assertEqual(app.test_client().get(route, base_url=BASE).status_code, 404)
+                for actor in (ALICE, BOB):
+                    self.assertEqual(page(actor).status_code, 404)
+                    self.assertNotIn("Review reports", self.clients[actor].get("/", base_url=BASE).text)
+                self.assertIn("Review reports", self.clients[OTHER].get("/", base_url=BASE).text)
+                report = page(OTHER)
+                self.assertEqual(report.status_code, 200)
+                self.assertIn("no-store", report.headers["Cache-Control"])
+                self.assertIn(f"Meetup #{key}", report.text)
+                self.assertIn("Buyer · Paid without entry", report.text)
+                self.assertIn("Seller reported receiving payment", report.text)
+                for secret in (*USERS, "Hidden_Seller", "555-0101", "$12.34", "Ferris", "CONFIRM"):
+                    self.assertNotIn(secret, report.text)
+                self.assertEqual(self.clients[OTHER].post(route, json={}, base_url=BASE).status_code, 405)
+                with patch.dict(app.config, STAGING_TESTERS=frozenset((ALICE, BOB))):
+                    self.assertEqual(page(OTHER).status_code, 404)
+            with patch.dict(app.config, STAGING_REPORT_REVIEWER=BOB):
+                self.assertNotIn(f"Meetup #{key}", page(BOB).text)
+                self.assertNotIn("Paid without entry", page(BOB).text)
+            self.assertTrue(self.meeting(key)["flagged"])
+            self.denied(self.act(BOB, key, "complete"))
 
         def test_mismatched_payment_terms_cannot_reserve_or_bypass_price(self):
             data = self.listing()
@@ -200,6 +342,7 @@ def exercise():
             self.assertEqual(self.meeting(key)["contact_email"], ALICE)
             for actor in (ALICE, BOB):
                 self.ok(self.act(actor, key, "arrive"))
+            self.ok(self.act(ALICE, key, "received"))
             self.ok(self.act(ALICE, key, "complete"))
             self.ok(self.act(BOB, key, "report", reason="no_swipe"))
             for actor in (ALICE, BOB):
