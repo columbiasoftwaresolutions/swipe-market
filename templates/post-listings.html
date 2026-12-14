@@ -103,7 +103,7 @@
         <legend>When can you meet?</legend>
         <div class="lf-dates">
           <label>Date
-            <input type="date" id="date" name="date" required
+            <input type="date" id="date" name="date" required max="9999-12-31"
                    min="{{ listing_defaults().today if editing else initial.today }}"
                    value="{{ request.form.get('date', initial.date) }}">
           </label>
